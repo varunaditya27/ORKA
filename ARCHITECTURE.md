@@ -116,11 +116,14 @@ failure cases, is in [`docs/OFFLINE-AI.md`](docs/OFFLINE-AI.md).
 | `ModelFlowTest` | The same app with a scripted model: good, slow, confused, failing, or refusing to start |
 | Device tests | Room queries and migrations, the parser and the main flow. They need a connected phone or emulator |
 
+GitHub Actions runs them on every pull request, and on every push to `main` and `orka-v2`. It then builds a signed APK and
+publishes it as a release ([`docs/RUNNING.md`](docs/RUNNING.md#releases)).
+
 ## 8. Decisions and their reasons
 
 | Decision | Reason |
 |---|---|
-| The model is copied to the phone, not packed into the app | It is several gigabytes. Outside the app it survives reinstalls, and builds stay small |
+| The model is copied to the phone, not packed into the app | It is several gigabytes. Outside the app it survives reinstalls, and the APK stays near 55 MB. The release build fails if a model is inside |
 | No internet permission | That ORKA sends nothing can be checked in the manifest instead of being taken on trust |
 | GPU, then CPU, and no NPU | An NPU needs vendor libraries the app does not ship and a model compiled for the exact chip |
 | Notes about crashing drivers are written to disk | A bad graphics driver takes the whole app down. Without a note, that would repeat on every launch |

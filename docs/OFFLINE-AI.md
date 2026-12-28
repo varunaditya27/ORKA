@@ -7,7 +7,8 @@ What the language model is asked, how it is kept in check, and what happens when
 </div>
 
 ORKA uses Gemma 4 (`gemma-4-E4B-it.litertlm`) through LiteRT-LM, on the phone. The model is optional.
-[`RUNNING.md`](RUNNING.md#3-add-the-language-model) explains how to install it.
+[`RUNNING.md`](RUNNING.md#1-copy-the-language-model-to-the-phone) explains how to install it. It is never part of the APK, and
+the release build stops if one is found inside.
 
 <p align="center"><img src="diagrams/offline-ai.svg" alt="If the model is ready it answers, and its reply is stopped at the first complete answer. The reply is read leniently and then checked. If the model is missing, cannot start, takes too long, is skipped by the user, or gives nothing usable, the plain rules answer instead." width="100%"></p>
 

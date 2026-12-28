@@ -9,7 +9,7 @@
 An Android app that turns one sentence into a task, and then makes sure you do it. It rings, it asks for an answer,
 and it runs entirely on your phone.
 
-![Status: personal use](https://img.shields.io/badge/status-personal%20use-0a5cf5) ![Android 12 or later](https://img.shields.io/badge/Android-12%2B-12151f) ![Kotlin 2.3](https://img.shields.io/badge/Kotlin-2.3-12151f) ![Licence: proprietary](https://img.shields.io/badge/licence-proprietary-6f7b92)
+[![Android build](https://github.com/varunaditya27/ORKA/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/varunaditya27/ORKA/actions/workflows/android.yml) ![Status: personal use](https://img.shields.io/badge/status-personal%20use-0a5cf5) ![Android 12 or later](https://img.shields.io/badge/Android-12%2B-12151f) ![Kotlin 2.3](https://img.shields.io/badge/Kotlin-2.3-12151f) ![Licence: proprietary](https://img.shields.io/badge/licence-proprietary-6f7b92)
 
 </div>
 
@@ -72,29 +72,30 @@ The rules behind all of this are in [`docs/REMINDERS.md`](docs/REMINDERS.md).
 ORKA is written in Kotlin with Jetpack Compose, Hilt, Room and WorkManager, in 21 Gradle modules. The model runs through
 Google's LiteRT-LM. [`ARCHITECTURE.md`](ARCHITECTURE.md) explains the reasoning.
 
-## Run it
+## Install it
 
-You need JDK 17 or later, the Android SDK, and a phone on Android 12 or later with USB debugging on.
+You need a phone on Android 12 or later. The APK does not contain the language model: the app is about 55 MB, the model is
+several gigabytes, and each is installed and updated by itself.
 
-```bash
-git clone https://github.com/varunaditya27/ORKA.git && cd ORKA
-./gradlew :app:installDebug
-```
+1. **Copy the model to the phone, once.** This step is optional, as ORKA works without a model. Download
+   [`gemma-4-E4B-it.litertlm`](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm) to a computer, connect the
+   phone with USB debugging on, and run:
 
-That is a complete app. To add the language model, download
-[`gemma-4-E4B-it.litertlm`](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm) and copy it to the phone
-once. It stays there when the app is reinstalled.
+   ```bash
+   adb push gemma-4-E4B-it.litertlm /data/local/tmp/
+   ```
 
-```bash
-adb push gemma-4-E4B-it.litertlm /data/local/tmp/
-```
+2. **Install the APK.** Download the newest `orka-*.apk` from the
+   [releases page](https://github.com/varunaditya27/ORKA/releases) and open it on the phone, or run
+   `adb install -r orka-*.apk`.
+3. **Open ORKA,** allow what it asks for, and check that Settings shows **Offline AI: On**.
 
-Open ORKA, allow what it asks for, and check that Settings shows **Offline AI: On**. The full guide, with the settings
-that OnePlus, OPPO, realme and Xiaomi phones need, is in [`docs/RUNNING.md`](docs/RUNNING.md).
+[`docs/RUNNING.md`](docs/RUNNING.md) has the details, the settings that OnePlus, OPPO, realme and Xiaomi phones need, and
+how to build ORKA yourself.
 
 ## Status
 
-A working app for personal installs over USB, not a Play Store release. The debug and release builds succeed and 211
+A working app for personal installs, not a Play Store release. The debug and release builds succeed and 211
 tests pass on the computer, including runs of the real screens with a scripted model that is good, slow, confused or
 broken. This version has not yet been checked on a phone with the real model, and it works in Indian Standard Time only.
 [`docs/KNOWN-LIMITS.md`](docs/KNOWN-LIMITS.md) lists what is missing or unproven.
@@ -104,7 +105,7 @@ broken. This version has not yet been checked on a phone with the real model, an
 | Document | What it covers |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | The modules, how data flows, and the decisions with their reasons |
-| [`docs/RUNNING.md`](docs/RUNNING.md) | Building, installing, adding the model, phone settings, tests, and common problems |
+| [`docs/RUNNING.md`](docs/RUNNING.md) | Adding the model, installing the APK, phone settings, building, releases, and common problems |
 | [`docs/REMINDERS.md`](docs/REMINDERS.md) | How a sentence becomes a time, when alarms ring, and what each answer does |
 | [`docs/OFFLINE-AI.md`](docs/OFFLINE-AI.md) | The language model: what it is asked, how it is kept in check, and what happens when it fails |
 | [`docs/DESIGN-SYSTEM.md`](docs/DESIGN-SYSTEM.md) | Light, colour, type, motion and wording |

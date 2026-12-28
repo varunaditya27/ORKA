@@ -41,5 +41,5 @@ This version was tested on a computer only. An earlier version ran on an OPPO ph
 
 ## Project
 
-- There is no automatic test run on push. The tests are run by hand.
-- The release build is not signed, and there is no Play Store version.
+- The automatic build runs the tests that need no phone. The device tests are run by hand.
+- The app does not update itself. New versions are downloaded from the releases page. There is no Play Store version.

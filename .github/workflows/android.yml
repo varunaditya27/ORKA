@@ -1,0 +1,138 @@
+name: Android
+
+# Every change is tested and built. A push to main also publishes the APK as a release, and a push to
+# orka-v2 publishes it as a pre-release, to be tried on a phone before it is merged.
+on:
+  push:
+    branches: [main, orka-v2]
+    paths-ignore: ['**.md', 'docs/**', 'branding/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer commit makes an older check pointless, but a release is never cut off halfway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx5g -Dfile.encoding=UTF-8" -Dorg.gradle.daemon=false
+
+jobs:
+  test:
+    name: Tests and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install the Android platform
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+          ls "$ANDROID_HOME/platforms/android-35/android.jar"
+      - name: Unit and flow tests
+        run: ./gradlew --console=plain --continue testDebugUnitTest
+      - name: Lint
+        run: ./gradlew --console=plain :app:lintDebug
+      - name: Keep the reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports
+          path: '**/build/reports/'
+          retention-days: 7
+
+  apk:
+    name: Build the APK
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      signed: ${{ steps.key.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install the Android platform
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+          ls "$ANDROID_HOME/platforms/android-35/android.jar"
+      - name: Prepare the signing key
+        id: key
+        env:
+          # Never handed to pull requests.
+          KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.ORKA_KEYSTORE_BASE64 || '' }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/orka.p12"
+            echo "file=$RUNNER_TEMP/orka.p12" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build
+        env:
+          ORKA_BUILD_NUMBER: ${{ github.run_number }}
+          ORKA_KEYSTORE_FILE: ${{ steps.key.outputs.file }}
+          ORKA_KEYSTORE_PASSWORD: ${{ steps.key.outputs.signed == 'true' && secrets.ORKA_KEYSTORE_PASSWORD || '' }}
+        run: ./gradlew --console=plain :app:assembleRelease
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/orka.p12"
+      - name: Check what is in the APK
+        env:
+          SIGNED: ${{ steps.key.outputs.signed }}
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release*.apk "out/orka-1.0.${{ github.run_number }}.apk"
+          ./scripts/verify_apk.sh out/orka-*.apk "$SIGNED"
+          (cd out && sha256sum orka-*.apk > SHA256SUMS.txt)
+      - name: Explain why nothing is published
+        if: steps.key.outputs.signed != 'true' && github.event_name != 'pull_request'
+        run: |
+          echo "::warning::Built but not published: there is no signing key yet. Run ./scripts/create_signing_key.sh once."
+          echo "The APK builds, but a phone only accepts signed ones. Run \`./scripts/create_signing_key.sh\` once, then run this workflow again." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: steps.key.outputs.signed == 'true'
+        with:
+          name: apk
+          path: out/
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: apk
+    if: >-
+      needs.apk.outputs.signed == 'true' && github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/orka-v2')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk
+          path: out
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v1.0.${{ github.run_number }}
+          KIND: ${{ github.ref == 'refs/heads/main' && '--latest' || '--prerelease' }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # The run was started again after the release had been made.
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "ORKA ${TAG#v}" --notes-file .github/release-notes.md --generate-notes "$KIND"
+          fi

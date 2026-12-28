@@ -7,6 +7,10 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+// Set only by the release workflow. Without them the release build is unsigned, as it was before.
+val releaseKey: String? = System.getenv("ORKA_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+val buildNumber: Int? = System.getenv("ORKA_BUILD_NUMBER")?.toIntOrNull()
+
 android {
     namespace = "com.orka.app"
     compileSdk = 35
@@ -15,10 +19,21 @@ android {
         applicationId = "com.orka.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0-internal"
+        versionCode = buildNumber ?: 1
+        versionName = buildNumber?.let { "1.0.$it" } ?: "1.0.0-internal"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+    }
+
+    signingConfigs {
+        if (releaseKey != null) {
+            create("release") {
+                storeFile = file(releaseKey)
+                storePassword = System.getenv("ORKA_KEYSTORE_PASSWORD")
+                keyAlias = "orka"
+                keyPassword = System.getenv("ORKA_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -27,6 +42,7 @@ android {
         }
         release {
             isMinifyEnabled = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
