@@ -7,4 +7,6 @@
          its own purpose. Reminders past their fire time are safely pruned and future ones
          re-armed by AlarmRefreshWorker/OrkaBootReceiver regardless of restore timing. -->
     <exclude domain="file" path="model/" />
+    <!-- What this phone's own graphics driver did says nothing about another one. -->
+    <exclude domain="sharedpref" path="orka_model_guard.xml" />
 </full-backup-content>

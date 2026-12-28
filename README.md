@@ -51,7 +51,8 @@ The model is **not** bundled into the APK. Push `gemma-4-E4B-it.litertlm` to the
 - The model survives app reinstalls/updates — it's outside the app's own storage and outside the APK, so every subsequent `assembleDebug`/`installDebug` is a lightweight build.
 - No manual model-path typing; ORKA re-checks automatically.
 - Fallback parsing remains available if the model isn't present or fails to load.
-- Inference tries NPU, then GPU, then CPU, using whichever backend actually initializes on the device — CPU (with an explicit thread count) is the guaranteed-available last resort.
+- Inference runs on the GPU where that works and on the CPU otherwise. A driver that crashes the app is remembered and not tried again.
+- No waiting is forced on you: "Don't wait" always takes the plain reading instead.
 - Swapping between multiple pushed `.litertlm` files (e.g. to compare size/quality/latency) is config-driven from your PC — see `model_config.yaml.example` and `scripts/push_model.sh`, no on-device editing or rebuild required.
 
 ### 📱 OEM-aware reliability posture

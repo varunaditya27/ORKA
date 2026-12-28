@@ -82,13 +82,14 @@ class PreEventSchedulerPolicy @Inject constructor() {
         now: Instant,
     ): List<ReminderEvent> {
         val minutesUntilEvent = Duration.between(now, anchor).toMinutes().coerceAtLeast(1)
-        val immediate = now.plusSeconds(10)
         val halfway = now.plus(Duration.ofMinutes((minutesUntilEvent / 2).coerceAtLeast(1)))
         val tenBefore = anchor.minus(Duration.ofMinutes(10))
 
-        return listOf(immediate, halfway, tenBefore)
+        // Not right away: whoever just typed it hasn't forgotten it yet. Unless there is no later.
+        return listOf(halfway, tenBefore)
             .distinct()
-            .filter { it.isAfter(now) }
+            .filter { it.isAfter(now.plusSeconds(50)) && it.isBefore(anchor) }
+            .ifEmpty { listOf(now.plusSeconds(10)) }
             .map { scheduled ->
                 val minutesBefore = Duration.between(scheduled, anchor).toMinutes().coerceAtLeast(0)
                 ReminderEvent(

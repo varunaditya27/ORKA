@@ -42,7 +42,7 @@ class PreEventSchedulerPolicyTest {
     }
 
     @Test
-    fun urgentModeSchedulesImmediateHalfwayAndTenMinutesBefore() = runBlocking {
+    fun anEventSoonAfterItIsAddedRingsHalfwayAndTenMinutesBefore() = runBlocking {
         val nowIst = ZonedDateTime.of(2026, 3, 30, 14, 0, 0, 0, ist)
         val eventIst = nowIst.plusMinutes(90)
         val task = TestFixtures.task(
@@ -62,10 +62,8 @@ class PreEventSchedulerPolicyTest {
             ),
         )
 
-        assertThat(reminders).hasSize(3)
-        val earliest = reminders.minBy { it.scheduledTime }
-        assertThat(Duration.between(nowIst.toInstant(), earliest.scheduledTime).seconds).isAtMost(60)
-        assertThat(reminders.any { (it.minutesBeforeAnchor ?: Long.MAX_VALUE) <= 10L }).isTrue()
+        // Ringing while the phone is still in the user's hand would remind them of nothing.
+        assertThat(reminders.map { it.minutesBeforeAnchor }).containsExactly(45L, 10L).inOrder()
     }
 
     @Test

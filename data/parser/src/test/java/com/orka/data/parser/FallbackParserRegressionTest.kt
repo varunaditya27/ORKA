@@ -179,7 +179,15 @@ class FallbackParserRegressionTest {
 
     @Test
     fun confidenceIsTheWeakestLinkNotTheStrongest() {
-        // The day is inferred (0.85) even though "5pm" is certain (0.95).
-        assertThat(parse("submit form friday 5pm").deadlineConfidence).isAtMost(0.85f)
+        // Said on a Monday, "monday" may be today or next week, however certain "5pm" is.
+        assertThat(parse("submit form monday 5pm").deadlineConfidence).isAtMost(0.7f)
+        assertThat(parse("submit form monday 5pm").lowConfidenceFields).contains("deadline")
+    }
+
+    @Test
+    fun aClearTimeIsNotQuestioned() {
+        listOf("submit form by friday 5pm", "submit form today 5pm", "submit form tomorrow at 5:30 pm", "submit form 3 april 5pm").forEach {
+            assertThat(parse(it).lowConfidenceFields).doesNotContain("deadline")
+        }
     }
 }

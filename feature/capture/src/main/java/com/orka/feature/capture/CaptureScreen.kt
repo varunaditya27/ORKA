@@ -44,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -603,6 +604,8 @@ private fun ClarificationSheet(
     // does, so ignoring it left an invisible sheet that swallowed every touch.
     ModalBottomSheet(
         onDismissRequest = onCancel,
+        // Half open, a short screen would hide most of the answers.
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color.Transparent,
         contentColor = OrkaFoam,
         dragHandle = null,

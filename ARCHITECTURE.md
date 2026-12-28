@@ -129,19 +129,28 @@ builds stay lightweight regardless of how often the app itself is rebuilt/reinst
 - Runs on `com.google.ai.edge.litertlm:litertlm-android`'s Kotlin `Engine`/`Conversation` API
   (successor to MediaPipe `LlmInference`, which is now maintenance-only and does not gain
   new capabilities).
-- `GemmaEngineHolder` keeps one warm `Engine` for the process lifetime, guarded by a mutex held
-  for the *entire* duration of each call (not just creation) — a native engine closed mid-inference
-  from another coroutine is a JNI-level use-after-close, not something a Kotlin exception handler
-  can recover from. Real-device measurement showed `Engine.initialize()` can take minutes rather
-  than seconds for a multi-gigabyte model (largely storage-bound page-fault time), so
-  `RootViewModel` proactively warms the engine at app startup rather than waiting for the user's
-  first capture to pay that cost.
-- Engine creation cascades **NPU → GPU → CPU**, using whichever backend actually initializes on
-  this device; CPU is the guaranteed-available last resort, with an explicit thread count
-  (`Runtime.getRuntime().availableProcessors()`) rather than leaving it unspecified. `maxNumTokens`
-  is set generously (8192) to comfortably cover the largest system prompt plus a full JSON
-  response — it's the engine's *total* context budget (prompt + output combined), not an
-  output-only cap. `cacheDir` is set to the app's cache directory.
+- `LanguageModel` owns the one model the app shares, behind the small `ModelLoader`/`LoadedModel`
+  interfaces (implemented by `LiteRtModelLoader`), so tests can put any kind of model in the real app.
+- Loading runs in its own scope: whoever waits for it can stop waiting without throwing it away. It
+  starts whenever the app comes to the front, as it can take minutes for a multi-gigabyte file.
+- **GPU → CPU.** No NPU attempt: that needs vendor libraries the app doesn't ship and a model compiled
+  for the exact chip. The GPU needs the `<uses-native-library>` entries in the manifest; without them
+  Android hides the driver and everything silently runs on the CPU.
+- `BackendGuard` writes a note to disk while native code runs. If the process dies, the next start
+  asks `ApplicationExitInfo` why, and drops a backend that crashed it (or ran out of memory twice).
+  Otherwise a bad driver would crash the app on every launch.
+- A model that couldn't start is not tried again until the user taps "Offline AI" in Settings, which
+  shows the engine's real state rather than the presence of a file.
+- `maxNumTokens` is 4096 for prompt and answer together. The longest prompt is about 1,300 tokens, and
+  the memory is set aside whether it is used or not.
+- Sampling is greedy (`topK = 1`, `temperature = 0`): the answers are data, not prose.
+- Replies are streamed and stopped at the first complete JSON value, or after 6,000 characters.
+- One reply at a time. An unasked suggestion (snooze length, clarification time) never loads the
+  model, and is dropped as soon as something is asked for.
+- Two failed replies in a row replace the engine once; if the new one fails too, it is given up on.
+- The answer schema leaves out everything that is null or already known, and `ModelJson` accepts what
+  small models really write: numbers as text, trailing commas, wrapper objects, chatter, missing or
+  wrong offsets.
 - Every Gemma call site (parse, split, reschedule, snooze, clarification) sends its static
   rules/schema/examples as a proper `ConversationConfig.systemInstruction`, not mixed into the
   same message as the per-call dynamic details — models commonly weight system-role content
@@ -155,12 +164,10 @@ builds stay lightweight regardless of how often the app itself is rebuilt/reinst
   back to the regex parser instead of silently reporting `ParseMode.GEMMA` without ever loading
   a model.
 
-- Loading the engine is not cancellable and has no timeout: it is a single blocking native call, and
-  abandoning it would leak the finished engine and restart the load on the next call.
-- Generation is capped at 60 seconds by a watchdog that calls `Conversation.cancelProcess()`. A plain
-  `withTimeout` can't interrupt the blocking call; it would only discard the answer once it arrived.
-- Snooze suggestions are only requested from an already warm engine, so an alarm never triggers a
-  cold load of a multi-gigabyte model by itself.
+- A reply is capped at 60 seconds by a watchdog that calls `Conversation.cancelProcess()`. A plain
+  `withTimeout` can't interrupt native code; if even the watchdog can't, the model is given up on.
+- Every wait can be cut short: "Don't wait" while reading or splitting, "Pick a time" or "Back" while a
+  time is being found. The deterministic answer is used instead.
 
 ### Backup stance
 
@@ -254,6 +261,11 @@ screens can't drift apart.
 - Alarms are re-armed on boot, app update, exact-alarm permission changes, app launch, and every six
   hours. If reminders were missed meanwhile, the latest one per open task is delivered right away.
 - The notification is ongoing, so whatever withdraws a reminder also removes its notification.
+  Tapping it opens the alarm screen, which has every answer including "Got it".
+- The channel plays the phone's alarm tone with ringtone usage: loud and long like a call, vibrating
+  only on vibrate, and silent on silent.
+- `AlarmActivity` has a task stack of its own, so answering returns to whatever app was in use.
+- An event whose end has passed is closed by itself; only unfinished work becomes overdue.
 
 ### Action composition
 

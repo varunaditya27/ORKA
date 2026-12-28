@@ -120,11 +120,11 @@ internal object FallbackTaskParser {
     }
 
     private val CATEGORY_WORDS = listOf(
-        TaskCategory.ACADEMIC to words("assignment", "exam", "professor", "class", "semester", "lecture", "homework", "quiz", "viva"),
+        TaskCategory.ACADEMIC to words("assignment", "exam", "professor", "class", "semester", "lecture", "homework", "quiz", "viva", "lab", "study", "thesis", "tutorial", "college"),
         TaskCategory.PROFESSIONAL to words("client", "report", "meeting", "internship", "review", "invoice"),
         TaskCategory.CLUB to words("club", "event", "committee", "budget"),
         TaskCategory.HEALTH to words("gym", "doctor", "dentist", "workout", "medication"),
-        TaskCategory.FINANCIAL to words("bank", "bill", "rent", "payment", "emi"),
+        TaskCategory.FINANCIAL to words("bank", "bill", "rent", "payment", "emi", "fee"),
         TaskCategory.PERSONAL to words("mom", "dad", "home", "call", "personal"),
     )
 
@@ -373,7 +373,7 @@ internal object FallbackTaskParser {
 
         DAY_AFTER_TOMORROW.find(input)?.let { return DateMatch(today.plusDays(2), it.value, 0.95f) }
         TOMORROW.find(input)?.let { return DateMatch(today.plusDays(1), it.value, 0.95f) }
-        TODAY.find(input)?.let { return DateMatch(today, it.value, 0.9f, inferred = true) }
+        TODAY.find(input)?.let { return DateMatch(today, it.value, 0.95f) }
         if (weekday != null) return resolveWeekday(weekday, today)
         WEEKEND.find(input)?.let {
             return DateMatch(
@@ -434,7 +434,11 @@ internal object FallbackTaskParser {
                 match.raw, 0.9f,
             )
             "this" -> DateMatch(upcoming, match.raw, 0.85f, inferred = true, ambiguous = match.day < today.dayOfWeek)
-            else -> DateMatch(upcoming, match.raw, 0.85f, inferred = true, rollsWeekly = true)
+            // "Friday" is only in doubt when said on a Friday.
+            else -> {
+                val isToday = upcoming == today
+                DateMatch(upcoming, match.raw, if (isToday) 0.7f else 0.9f, inferred = isToday, rollsWeekly = true)
+            }
         }
     }
 
