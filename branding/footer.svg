@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 120" width="1536" height="120" role="img" aria-labelledby="t d">
+<title id="t">ORKA: execution, not intention.</title>
+<desc id="d">The same light, now almost at the right edge, and the words Execution, not intention.</desc>
+<defs><linearGradient id="far"><stop offset="0" stop-color="#05133a"/><stop offset="0.75" stop-color="#0d47c4"/><stop offset="1" stop-color="#1277f0"/></linearGradient><linearGradient id="after"><stop offset="0" stop-color="#3cc8f5" stop-opacity="0.28"/><stop offset="1" stop-color="#3cc8f5" stop-opacity="0"/></linearGradient></defs><rect width="1536" height="120" fill="#030711"/><path d="M0 0 L1354 0 L1326 120 L0 120 Z" fill="url(#far)"/><path d="M1354 0 L1504 0 L1476 120 L1326 120 Z" fill="url(#after)"/><path d="M1354 0 L1326 120" stroke="#7fe3ff" stroke-width="3"/>
+<text x="768" y="72" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="34" font-weight="700" fill="#f3f6fb">Execution, not intention.</text>
+</svg>

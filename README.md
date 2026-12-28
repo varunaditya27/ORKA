@@ -1,171 +1,121 @@
-<!-- markdownlint-disable MD033 -->
+<p align="center"><img src="branding/banner.svg" alt="ORKA: a silver fin over a blue wave, and the name, on black. Blue light enters from the left and stops at a bright slanted edge." width="100%"></p>
+
 <div align="center">
 
-<img src="branding/source/logo-banner.svg" alt="ORKA" width="100%" />
+# ORKA
 
 **Execution, not intention.**
 
-*An Android execution engine that turns intent into action using exact alarms, context-aware responses, and local-first intelligence.*
+An Android app that turns one sentence into a task, and then makes sure you do it. It rings, it asks for an answer,
+and it runs entirely on your phone.
 
-![Min SDK](https://img.shields.io/badge/Min%20SDK-31-blue.svg)
-![Compile SDK](https://img.shields.io/badge/Compile%20SDK-35-blueviolet.svg)
-![Kotlin](https://img.shields.io/badge/Kotlin-2.3.20-orange.svg)
-![License](https://img.shields.io/badge/License-Proprietary-red.svg)
+![Status: personal use](https://img.shields.io/badge/status-personal%20use-0a5cf5) ![Android 12 or later](https://img.shields.io/badge/Android-12%2B-12151f) ![Kotlin 2.3](https://img.shields.io/badge/Kotlin-2.3-12151f) ![Licence: proprietary](https://img.shields.io/badge/licence-proprietary-6f7b92)
 
 </div>
-<!-- markdownlint-enable MD033 -->
 
----
+## Why
 
-## 🎯 Why ORKA
+Most task apps collect intentions. You type "submit the lab record", a small notification passes by at some point, and
+the list grows.
 
-Most task apps remind you.
-ORKA intervenes.
+ORKA is built around the moment something has to happen. You write a sentence, it works out the time, plans the
+reminders and rings with a full-screen alarm. The alarm wants an answer: start, done, later, move it, or cancel it.
+Every answer changes what happens next, so an open task is never quietly forgotten.
 
-It combines:
+<table>
+<tr>
+<td width="25%"><img src="docs/images/tasks.jpg" alt="The task list: each task is a bar lit from the left. An assignment two hours late is fully red, hostel fees due in nine hours are more than half lit in blue, and a club budget ten days away is a grey sliver." width="100%"></td>
+<td width="25%"><img src="docs/images/question.jpg" alt="A sheet asking By when, with Tomorrow at 9:00 AM, End of this week and Pick a time." width="100%"></td>
+<td width="25%"><img src="docs/images/confirm.jpg" alt="The summary of Prepare for the OS exam: a prep task and an event, due Friday at 10:00 AM, with four reminders that can each be removed." width="100%"></td>
+<td width="25%"><img src="docs/images/alarm.jpg" alt="The alarm: 9 hours left, Pay the hostel fees, and the buttons Start, Snooze 30m, Done, Got it and Cancel task." width="100%"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Tasks.</b> The light is the time left.</sub></td>
+<td align="center"><sub><b>A question.</b> Asked only when the sentence gives no usable time.</sub></td>
+<td align="center"><sub><b>Before saving.</b> Every reminder can be removed.</sub></td>
+<td align="center"><sub><b>The alarm.</b> It wants an answer.</sub></td>
+</tr>
+</table>
 
-- **Natural-language capture** for low-friction input.
-- **Deterministic scheduling** with adaptive/RL pathways.
-- **Full-screen exact alarms** for execution pressure at the right moment.
-- **On-device model workflow** for private, local-first operation.
+## Principles
 
----
+- **An alarm, not a notification.** It covers the screen, also over the lock screen, and sounds like a call. A phone on
+  vibrate only vibrates, and a silent one stays silent.
+- **ORKA sends nothing.** It does not ask for the internet permission: the language model, the database and everything
+  learned about your habits work on the device. Android's own backup, if you use it, includes your tasks.
+- **The model helps, the rules check.** ORKA is complete without a language model. With one, sentences are read better
+  and suggestions fit better, and every answer it gives is checked before it is used.
+- **No waiting is forced on you.** While the model works there is always a way past it.
+- **Nothing moves without you.** Times are shown before they are saved, and suggested times before they are applied.
+- **Light is time.** Light fills a task from the left as its deadline comes closer. It means nothing else.
 
-## ✨ Product highlights
+## What is inside
 
-### 🚨 Execution-first reminders
+- **Capture.** One sentence, such as "Study for the OS exam on Monday at 10am". Preparing for something becomes two
+  linked entries, the work and the event. With the model, several things in one sentence become several tasks.
+- **Reminders.** Planned backwards from the deadline, around the work it takes and away from the night. Exams, travel,
+  calls and meetings each have their own rhythm.
+- **The alarm screen.** Start, Done, Got it and Cancel task are always there. The fifth button depends on the time left:
+  snooze, split in two, or change the deadline.
+- **Smart timing.** After enough answers, reminders move earlier or later to suit how you respond, and later a small
+  policy trained on the phone chooses the wait.
+- **Alarm check.** Shows what would keep an alarm from reaching you and leads to the setting that fixes it.
 
-ORKA uses `AlarmManager`-driven exact alarms and an action surface designed for momentum:
+The rules behind all of this are in [`docs/REMINDERS.md`](docs/REMINDERS.md).
 
-- `START_TASK`
-- `MARK_DONE`
-- `DISMISS_TASK`
-- `ACKNOWLEDGE` (another reminder always follows while the task is open)
-- context-sensitive options (reschedule/snooze/split), each elevated by the on-device model beyond its mechanical default
-- acknowledgement trail for behavior profiling
+## Architecture
 
-### 🧠 On-device model (push once, build light)
+<p align="center"><img src="docs/diagrams/architecture.svg" alt="A sentence is read by the on-device model or, without one, by the plain reader. The checked task is saved in Room. The scheduler plans its reminders and hands them to Android's AlarmManager. The alarm screen offers a few answers, and each answer goes back to the scheduler and into the behaviour profile that shapes later plans." width="100%"></p>
 
-The model is **not** bundled into the APK. Push `gemma-4-E4B-it.litertlm` to the device once via `adb push` (see Quick start below); ORKA detects it at that fixed path directly and runs inference through the LiteRT-LM Kotlin `Engine`/`Conversation` API (`com.google.ai.edge.litertlm:litertlm-android`) — no MediaPipe `LlmInference` dependency required.
+<p align="center"><sub>The loop. Work leaves it only when it is done or cancelled; an event also when it is over.</sub></p>
 
-- The model survives app reinstalls/updates — it's outside the app's own storage and outside the APK, so every subsequent `assembleDebug`/`installDebug` is a lightweight build.
-- No manual model-path typing; ORKA re-checks automatically.
-- Fallback parsing remains available if the model isn't present or fails to load.
-- Inference runs on the GPU where that works and on the CPU otherwise. A driver that crashes the app is remembered and not tried again.
-- No waiting is forced on you: "Don't wait" always takes the plain reading instead.
-- Swapping between multiple pushed `.litertlm` files (e.g. to compare size/quality/latency) is config-driven from your PC — see `model_config.yaml.example` and `scripts/push_model.sh`, no on-device editing or rebuild required.
+ORKA is written in Kotlin with Jetpack Compose, Hilt, Room and WorkManager, in 21 Gradle modules. The model runs through
+Google's LiteRT-LM. [`ARCHITECTURE.md`](ARCHITECTURE.md) explains the reasoning.
 
-### 📱 OEM-aware reliability posture
+## Run it
 
-ORKA includes setup guidance for aggressive OEM power policies (including OnePlus/OxygenOS) to reduce missed reminders in real-world conditions.
-
----
-
-## 🗺️ System overview
-
-```mermaid
-flowchart LR
-    User([User]) --> Capture[Capture]
-    Capture --> Parser[Task Parser]
-    Parser --> Confirm[Draft Confirmation]
-    Confirm --> DB[(Room)]
-    DB --> Scheduler[Scheduler Orchestrator]
-    Scheduler --> Alarm[AlarmManager]
-    Alarm --> AlarmUI[Full-screen Alarm UI]
-    AlarmUI --> Feedback[Interaction Events]
-    Feedback --> Scheduler
-```
-
----
-
-## 🚀 Quick start (ADB-first)
-
-### ✅ Prerequisites
-
-- Android Studio (latest stable)
-- JDK 17+
-- Android device/emulator on API 31+
-- `adb` available in your shell
-
-### 🛠️ 1) Build and install the app
+You need JDK 17 or later, the Android SDK, and a phone on Android 12 or later with USB debugging on.
 
 ```bash
-./gradlew :app:assembleDebug
+git clone https://github.com/varunaditya27/ORKA.git && cd ORKA
 ./gradlew :app:installDebug
 ```
 
-This APK does **not** contain the model, so it stays small and every rebuild/reinstall is fast.
-
-### 📦 2) Push the model to the device — once
-
-```bash
-adb push gemma-4-E4B-it.litertlm /data/local/tmp/gemma-4-E4B-it.litertlm
-```
-
-You only need to do this once per device (it survives app reinstalls, since it lives outside
-the app's own storage). If you rebuild/reinstall the app afterward, no re-push is needed.
-
-To test multiple models side by side instead, copy `model_config.yaml.example` to
-`model_config.yaml`, point `model_path` at whichever local `.litertlm` file you want to try, and
-run `./scripts/push_model.sh` — it pushes (skipping the transfer if that file's already on the
-device) and selects it as the active model in one step.
-
-### 🎬 3) First launch behavior
-
-- ORKA detects the pushed model at `/data/local/tmp/gemma-4-E4B-it.litertlm` automatically.
-- Settings shows "Offline AI: On" once the model is found. If you push the file while the app is
-  running, tap that row to look again.
-
----
-
-## 🧪 Testing & verification
+That is a complete app. To add the language model, download
+[`gemma-4-E4B-it.litertlm`](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm) and copy it to the phone
+once. It stays there when the app is reinstalled.
 
 ```bash
-# Full JVM test suite, including end-to-end flows on the real screens (Robolectric)
-./gradlew test
-
-# App instrumentation tests (requires connected device/emulator)
-./gradlew :app:connectedDebugAndroidTest
-
-# Macrobenchmark & baseline profile modules
-./gradlew :benchmark:assemble :baselineprofile:assemble
+adb push gemma-4-E4B-it.litertlm /data/local/tmp/
 ```
 
----
+Open ORKA, allow what it asks for, and check that Settings shows **Offline AI: On**. The full guide, with the settings
+that OnePlus, OPPO, realme and Xiaomi phones need, is in [`docs/RUNNING.md`](docs/RUNNING.md).
 
-## 🔋 Device reliability checklist (OEM-focused: Xiaomi/Realme/OPPO/OnePlus)
+## Status
 
-For best reminder delivery on aggressive-power-management OEM skins (MIUI/ColorOS/OxygenOS):
+A working app for personal installs over USB, not a Play Store release. The debug and release builds succeed and 211
+tests pass on the computer, including runs of the real screens with a scripted model that is good, slow, confused or
+broken. This version has not yet been checked on a phone with the real model, and it works in Indian Standard Time only.
+[`docs/KNOWN-LIMITS.md`](docs/KNOWN-LIMITS.md) lists what is missing or unproven.
 
-1. Allow exact alarms.
-2. Set battery usage for ORKA to **Unrestricted**.
-3. Enable background/auto-launch permissions in OEM security settings.
-4. Keep notifications enabled.
+## Documentation
 
----
+| Document | What it covers |
+|---|---|
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | The modules, how data flows, and the decisions with their reasons |
+| [`docs/RUNNING.md`](docs/RUNNING.md) | Building, installing, adding the model, phone settings, tests, and common problems |
+| [`docs/REMINDERS.md`](docs/REMINDERS.md) | How a sentence becomes a time, when alarms ring, and what each answer does |
+| [`docs/OFFLINE-AI.md`](docs/OFFLINE-AI.md) | The language model: what it is asked, how it is kept in check, and what happens when it fails |
+| [`docs/DESIGN-SYSTEM.md`](docs/DESIGN-SYSTEM.md) | Light, colour, type, motion and wording |
+| [`docs/KNOWN-LIMITS.md`](docs/KNOWN-LIMITS.md) | What does not work yet, works only partly, or has not been tested |
 
-## 📚 Documentation map
+When code and a document disagree, the code is right, and the document is fixed in the same change.
 
-- Product and usage (this file): `README.md`
-- Engineering blueprint: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
+## Licence
 
----
+The code is proprietary: it can be read here, but no permission to use or redistribute it is given. The Bricolage
+Grotesque typeface is under the [SIL Open Font Licence](branding/BricolageGrotesque-OFL.txt). The language model is
+Google's, is not part of this repository, and has its own licence.
 
-## 🧾 Status notes
-
-- Distribution target: **personal ADB installs**
-- Play Store delivery: **out of scope** for this workflow
-- Model source of truth: pushed once to `/data/local/tmp/gemma-4-E4B-it.litertlm` on-device (never bundled into the APK); `model_config.yaml` can point at a different pushed file for side-by-side testing
-- Verified stable on a real device (OPPO/ColorOS, API 36)
-
----
-
-<!-- markdownlint-disable MD033 -->
-<div align="center">
-
----
-
-**⚡ ORKA: execution over intention.**
-
-</div>
-<!-- markdownlint-enable MD033 -->
+<p align="center"><img src="branding/footer.svg" alt="Execution, not intention." width="100%"></p>

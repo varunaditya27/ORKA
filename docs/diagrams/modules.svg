@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 430" width="1040" height="430" role="img" aria-labelledby="modules-title modules-desc">
+<title id="modules-title">The Gradle modules</title>
+<desc id="modules-desc">Dependencies point downwards: the app shell on the feature modules, the feature modules on the data modules, and those on the core modules. The benchmark and baseline profile modules measure the app from outside.</desc>
+<defs><marker id="modules-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 Z" fill="#6f7b92"/></marker><linearGradient id="silver" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b7c0cf"/></linearGradient><linearGradient id="blue" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0b3bb8"/><stop offset="1" stop-color="#1277f0"/></linearGradient><linearGradient id="dark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2533"/><stop offset="1" stop-color="#12151f"/></linearGradient></defs>
+<rect width="1040" height="430" fill="#030711"/>
+<text x="40" y="64" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" fill="#f3f6fb">App</text>
+<rect x="150" y="30" width="860" height="56" rx="14" fill="url(#silver)"/>
+<text x="580.0" y="63.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#070a12">app</text>
+<text x="40" y="164" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" fill="#f3f6fb">Feature</text>
+<rect x="150" y="130" width="99" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="199.5" y="163.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">onboarding</text>
+<rect x="259" y="130" width="99" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="308.5" y="163.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">capture</text>
+<rect x="368" y="130" width="99" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="417.5" y="163.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">tasks</text>
+<rect x="476" y="130" width="99" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="525.5" y="163.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">taskdetail</text>
+<rect x="585" y="130" width="99" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="634.5" y="163.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">archive</text>
+<rect x="694" y="130" width="99" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="743.5" y="163.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">settings</text>
+<rect x="802" y="130" width="99" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="851.5" y="163.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">diagnostics</text>
+<rect x="911" y="130" width="99" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="960.5" y="163.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">alarm</text>
+<text x="40" y="264" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" fill="#f3f6fb">Data</text>
+<rect x="150" y="230" width="164" height="56" rx="14" fill="url(#blue)"/>
+<text x="232.0" y="263.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">parser</text>
+<rect x="324" y="230" width="164" height="56" rx="14" fill="url(#blue)"/>
+<text x="406.0" y="263.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">scheduler</text>
+<rect x="498" y="230" width="164" height="56" rx="14" fill="url(#blue)"/>
+<text x="580.0" y="263.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">behavior</text>
+<rect x="672" y="230" width="164" height="56" rx="14" fill="url(#blue)"/>
+<text x="754.0" y="263.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">execution</text>
+<rect x="846" y="230" width="164" height="56" rx="14" fill="url(#blue)"/>
+<text x="928.0" y="263.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">rl</text>
+<text x="40" y="364" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" fill="#f3f6fb">Core</text>
+<rect x="150" y="330" width="164" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="232.0" y="363.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">model</text>
+<rect x="324" y="330" width="164" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="406.0" y="363.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">common</text>
+<rect x="498" y="330" width="164" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="580.0" y="363.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">database</text>
+<rect x="672" y="330" width="164" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="754.0" y="363.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">designsystem</text>
+<rect x="846" y="330" width="164" height="56" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="928.0" y="363.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fb">testing</text>
+<path d="M580 88 L580 126" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#modules-arrow)"/>
+<path d="M580 188 L580 226" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#modules-arrow)"/>
+<path d="M580 288 L580 326" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#modules-arrow)"/>
+<text x="150" y="415" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#aab3c5">benchmark and baselineprofile measure the app from outside.</text>
+</svg>

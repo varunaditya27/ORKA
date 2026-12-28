@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 512" width="1040" height="512" role="img" aria-labelledby="time-light-title time-light-desc">
+<title id="time-light-title">Light is time</title>
+<desc id="time-light-desc">Eight tasks, each a dark bar with light entering from the left. The later the deadline, the shorter and greyer the light: a sliver for thirty days away, half the width for about a day, almost full for forty minutes, and completely full and red for one that is late.</desc>
+<defs><marker id="time-light-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 Z" fill="#6f7b92"/></marker><linearGradient id="silver" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b7c0cf"/></linearGradient><linearGradient id="blue" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0b3bb8"/><stop offset="1" stop-color="#1277f0"/></linearGradient><linearGradient id="dark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2533"/><stop offset="1" stop-color="#12151f"/></linearGradient></defs>
+<rect width="1040" height="512" fill="#030711"/>
+<defs><linearGradient id="g0"><stop offset="0" stop-color="#24070e"/><stop offset="1" stop-color="#94222a"/></linearGradient><clipPath id="c0"><rect x="40" y="30" width="960" height="48" rx="6"/></clipPath></defs>
+<g clip-path="url(#c0)"><rect x="40" y="30" width="960" height="48" fill="#0a0e18"/><path d="M40 30 L1026.0 30 L1014.0 78 L40 78 Z" fill="url(#g0)"/></g>
+<text x="60" y="61" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f3f6fb">2h late</text>
+<text x="160" y="60" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="500" fill="#f3f6fb">Submit the DBMS assignment</text>
+<defs><linearGradient id="g1"><stop offset="0" stop-color="#032339"/><stop offset="1" stop-color="#06709d"/></linearGradient><clipPath id="c1"><rect x="40" y="84" width="960" height="48" rx="6"/></clipPath></defs>
+<g clip-path="url(#c1)"><rect x="40" y="84" width="960" height="48" fill="#0a0e18"/><path d="M40 84 L934.8 84 L922.8 132 L40 132 Z" fill="url(#g1)"/><path d="M934.8 84 L922.8 132" stroke="#a2fbf8" stroke-width="2"/></g>
+<text x="60" y="115" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f3f6fb">40m</text>
+<text x="160" y="114" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="500" fill="#f3f6fb">Call the bank</text>
+<defs><linearGradient id="g2"><stop offset="0" stop-color="#041e40"/><stop offset="1" stop-color="#086ab5"/></linearGradient><clipPath id="c2"><rect x="40" y="138" width="960" height="48" rx="6"/></clipPath></defs>
+<g clip-path="url(#c2)"><rect x="40" y="138" width="960" height="48" fill="#0a0e18"/><path d="M40 138 L697.0 138 L685.0 186 L40 186 Z" fill="url(#g2)"/><path d="M697.0 138 L685.0 186" stroke="#6ee7fb" stroke-width="2"/></g>
+<text x="60" y="169" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f3f6fb">9h</text>
+<text x="160" y="168" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="500" fill="#f3f6fb">Pay the hostel fees</text>
+<defs><linearGradient id="g3"><stop offset="0" stop-color="#04183f"/><stop offset="1" stop-color="#0a5bc0"/></linearGradient><clipPath id="c3"><rect x="40" y="192" width="960" height="48" rx="6"/></clipPath></defs>
+<g clip-path="url(#c3)"><rect x="40" y="192" width="960" height="48" fill="#0a0e18"/><path d="M40 192 L540.9 192 L528.9 240 L40 240 Z" fill="url(#g3)"/><path d="M540.9 192 L528.9 240" stroke="#51c7fd" stroke-width="2"/></g>
+<text x="60" y="223" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f3f6fb">31h</text>
+<text x="160" y="222" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="500" fill="#f3f6fb">Machine learning exam</text>
+<defs><linearGradient id="g4"><stop offset="0" stop-color="#05133a"/><stop offset="1" stop-color="#0d48c4"/></linearGradient><clipPath id="c4"><rect x="40" y="246" width="960" height="48" rx="6"/></clipPath></defs>
+<g clip-path="url(#c4)"><rect x="40" y="246" width="960" height="48" fill="#0a0e18"/><path d="M40 246 L458.7 246 L446.7 294 L40 294 Z" fill="url(#g4)"/><path d="M458.7 246 L446.7 294" stroke="#40a5ff" stroke-width="2"/></g>
+<text x="60" y="277" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f3f6fb">2d</text>
+<text x="160" y="276" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="500" fill="#f3f6fb">Finish the internship report</text>
+<defs><linearGradient id="g5"><stop offset="0" stop-color="#070e29"/><stop offset="1" stop-color="#183494"/></linearGradient><clipPath id="c5"><rect x="40" y="300" width="960" height="48" rx="6"/></clipPath></defs>
+<g clip-path="url(#c5)"><rect x="40" y="300" width="960" height="48" fill="#0a0e18"/><path d="M40 300 L351.7 300 L339.7 348 L40 348 Z" fill="url(#g5)"/><path d="M351.7 300 L339.7 348" stroke="#648cf3" stroke-width="2"/></g>
+<text x="60" y="331" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f3f6fb">5d</text>
+<text x="160" y="330" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="500" fill="#f3f6fb">Book the gym assessment</text>
+<defs><linearGradient id="g6"><stop offset="0" stop-color="#080c1a"/><stop offset="1" stop-color="#25305a"/></linearGradient><clipPath id="c6"><rect x="40" y="354" width="960" height="48" rx="6"/></clipPath></defs>
+<g clip-path="url(#c6)"><rect x="40" y="354" width="960" height="48" fill="#0a0e18"/><path d="M40 354 L259.2 354 L247.2 402 L40 402 Z" fill="url(#g6)"/><path d="M259.2 354 L247.2 402" stroke="#99a8d6" stroke-width="2"/></g>
+<text x="60" y="385" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f3f6fb">10d</text>
+<text x="160" y="384" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="500" fill="#f3f6fb">Plan the club budget</text>
+<defs><linearGradient id="g7"><stop offset="0" stop-color="#080a10"/><stop offset="1" stop-color="#232732"/></linearGradient><clipPath id="c7"><rect x="40" y="408" width="960" height="48" rx="6"/></clipPath></defs>
+<g clip-path="url(#c7)"><rect x="40" y="408" width="960" height="48" fill="#0a0e18"/><path d="M40 408 L122.8 408 L110.8 456 L40 456 Z" fill="url(#g7)"/><path d="M122.8 408 L110.8 456" stroke="#b4bccb" stroke-width="2"/></g>
+<text x="60" y="439" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f3f6fb">30d</text>
+<text x="160" y="438" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="500" fill="#f3f6fb">Renew the passport</text>
+<text x="40" y="484" text-anchor="start" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#aab3c5">far away</text>
+<text x="1000" y="484" text-anchor="end" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#aab3c5">the deadline</text>
+<path d="M100 480 L920 480" stroke="#6f7b92" stroke-width="1.2" marker-end="url(#time-light-arrow)"/>
+</svg>
