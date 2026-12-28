@@ -5,10 +5,10 @@ import com.orka.core.model.InteractionType
 import com.orka.core.model.TaskStatus
 import com.orka.core.testing.FakeAlarmRegistrar
 import com.orka.core.testing.FakeBehaviorProfileRepository
+import com.orka.core.testing.FakeRlTrainer
 import com.orka.core.testing.FakeSettingsRepository
 import com.orka.core.testing.FakeTaskRepository
 import com.orka.core.testing.FakeTaskRescheduleAdvisor
-import com.orka.core.testing.FakeRlTrainer
 import com.orka.core.testing.MainDispatcherRule
 import com.orka.core.testing.TestFixtures
 import com.orka.data.scheduler.AdaptiveSchedulerPolicy
@@ -16,6 +16,7 @@ import com.orka.data.scheduler.PreEventSchedulerPolicy
 import com.orka.data.scheduler.RuleBasedSchedulerPolicy
 import com.orka.data.scheduler.SchedulerOrchestrator
 import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -65,6 +66,28 @@ class TaskDetailViewModelTest {
     }
 
     @Test
+    fun reopeningAFinishedTaskPlansItsRemindersAgain() = runTest(mainDispatcherRule.dispatcher) {
+        val task = TestFixtures.task(id = "reopened", deadline = Instant.now().plus(Duration.ofHours(30)))
+        val taskRepository = FakeTaskRepository(tasks = listOf(task))
+        val viewModel = viewModel(taskRepository)
+        viewModel.load(task.id)
+        advanceUntilIdle()
+        viewModel.uiState.first { it.task != null }
+        viewModel.markDone()
+        advanceUntilIdle()
+        viewModel.uiState.first { it.task?.status == TaskStatus.COMPLETED }
+
+        viewModel.reopen()
+        advanceUntilIdle()
+
+        val reopened = taskRepository.getTask(task.id)!!
+        assertThat(reopened.status).isEqualTo(TaskStatus.PENDING)
+        assertThat(reopened.completedAt).isNull()
+        assertThat(reopened.deadline).isEqualTo(task.deadline)
+        assertThat(taskRepository.observeReminders(task.id).first()).isNotEmpty()
+    }
+
+    @Test
     fun dismissTaskRecordsDismissedStatusAndInteraction() = runTest(mainDispatcherRule.dispatcher) {
         val task = TestFixtures.task(id = "task-detail-dismiss", deadline = TestFixtures.now.plus(Duration.ofHours(10)))
         val taskRepository = FakeTaskRepository(tasks = listOf(task))
@@ -108,8 +131,9 @@ class TaskDetailViewModelTest {
         advanceUntilIdle()
         viewModel.uiState.first { it.task != null }
 
-        viewModel.reschedule()
-        viewModel.reschedule()
+        val later = Instant.now().plus(Duration.ofDays(1))
+        viewModel.reschedule(later)
+        viewModel.reschedule(later)
         advanceUntilIdle()
 
         assertThat(taskRepository.observeInteractions(task.id).first().map { it.type }).containsExactly(InteractionType.RESCHEDULE)

@@ -15,6 +15,7 @@ class DiagnosticsAggregationTest {
         val mode = resolveActiveSchedulerMode(
             settings = UserSettings(rlSchedulingEnabled = true, adaptiveSchedulingEnabled = true),
             readiness = RlReadiness.Ready,
+            totalInteractions = 24,
         )
 
         assertThat(mode).isEqualTo(SchedulerMode.RL)
@@ -25,9 +26,21 @@ class DiagnosticsAggregationTest {
         val mode = resolveActiveSchedulerMode(
             settings = UserSettings(rlSchedulingEnabled = true, adaptiveSchedulingEnabled = true),
             readiness = RlReadiness.NotReady("Need more data"),
+            totalInteractions = 24,
         )
 
         assertThat(mode).isEqualTo(SchedulerMode.ADAPTIVE)
+    }
+
+    @Test
+    fun reportsRuleBasedUntilAdaptiveHasEnoughHistoryToActuallyRun() {
+        val mode = resolveActiveSchedulerMode(
+            settings = UserSettings(rlSchedulingEnabled = true, adaptiveSchedulingEnabled = true),
+            readiness = RlReadiness.NotReady("Need more data"),
+            totalInteractions = 3,
+        )
+
+        assertThat(mode).isEqualTo(SchedulerMode.RULE_BASED)
     }
 
     @Test
@@ -35,6 +48,7 @@ class DiagnosticsAggregationTest {
         val mode = resolveActiveSchedulerMode(
             settings = UserSettings(rlSchedulingEnabled = false, adaptiveSchedulingEnabled = false),
             readiness = RlReadiness.NotReady("Need more data"),
+            totalInteractions = 24,
         )
 
         assertThat(mode).isEqualTo(SchedulerMode.RULE_BASED)

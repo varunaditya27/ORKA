@@ -1,30 +1,24 @@
 package com.orka.data.parser
 
-import android.content.Context
 import com.google.common.truth.Truth.assertThat
 import com.orka.core.model.ModelAvailability
 import com.orka.core.model.ModelInstallState
 import com.orka.core.model.ParserContext
 import com.orka.core.testing.FakeModelInstaller
-import java.time.DayOfWeek
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import java.time.temporal.TemporalAdjusters
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Test
-import org.mockito.Mockito.mock
 
 class DefaultTaskParserTest {
     private val ist = ZoneId.of("Asia/Kolkata")
-    private lateinit var context: Context
     private val modelInstaller = FakeModelInstaller(ModelInstallState(ModelAvailability.NOT_INSTALLED))
     private lateinit var parser: DefaultTaskParser
 
     @Before
     fun setUp() {
-        context = mock(Context::class.java)
-        parser = DefaultTaskParser(context, modelInstaller)
+        parser = DefaultTaskParser(modelInstaller, LanguageModel(FakeModel()))
     }
 
     @Test

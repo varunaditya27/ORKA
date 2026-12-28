@@ -19,12 +19,17 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Orka">
 
+        <!-- LiteRT-LM reaches the GPU through these. Undeclared, Android hides them from the app. -->
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+
         <activity
             android:name=".AlarmActivity"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTop"
             android:showWhenLocked="true"
+            android:taskAffinity=""
             android:turnScreenOn="true">
             <intent-filter>
                 <action android:name="com.orka.app.action.SHOW_ALARM" />
@@ -57,6 +62,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

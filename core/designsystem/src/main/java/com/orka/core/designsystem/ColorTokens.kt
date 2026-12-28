@@ -1,43 +1,39 @@
 package com.orka.core.designsystem
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import com.orka.core.common.UrgencyTier
-import com.orka.core.model.TaskCategory
 
-val OrkaDarkBackground = Color(0xFF050505)
-val OrkaDarkSurface = Color(0xFF0F0F0F)
-val OrkaDarkSurfaceRaised = Color(0xFF161616)
-val OrkaDarkOverlay = Color(0xFF1E1E1E)
-val OrkaDivider = Color(0xFF1F1F1F)
-val OrkaBlue = Color(0xFF3A86FF)
-val OrkaButtonBlue = Color(0xFF2B6FE0)
-val OrkaCyan = Color(0xFF00D4FF)
-val OrkaAmber = Color(0xFFFFB703)
-val OrkaRed = Color(0xFFE63946)
-val OrkaSuccess = Color(0xFF2A9D8F)
-val OrkaTextPrimary = Color(0xFFF5F5F5)
-val OrkaTextSecondary = Color(0xFFA0A0A0)
-val OrkaTextDisabled = Color(0xFF4A4A4A)
+// The logo's three materials: black, a silver fin, and an electric blue wave.
 
-val OrkaLightBackground = Color(0xFFFAFAFA)
-val OrkaLightSurface = Color(0xFFFFFFFF)
-val OrkaLightSurfaceRaised = Color(0xFFF1F3F5)
-val OrkaLightPrimary = Color(0xFF1D57E8)
-val OrkaLightTextPrimary = Color(0xFF0B0B0B)
-val OrkaLightTextSecondary = Color(0xFF555555)
+/** The ground of every screen. Black with a breath of blue, as behind the logo. */
+val OrkaAbyss = Color(0xFF030711)
+val OrkaGraphite = Color(0xFF12151F)
 
-fun urgencyColor(tier: UrgencyTier): Color = when (tier) {
-    UrgencyTier.CALM -> OrkaBlue
-    UrgencyTier.URGENT -> OrkaAmber
-    UrgencyTier.CRITICAL -> OrkaRed
-}
+/** Text on silver. */
+val OrkaInk = Color(0xFF070A12)
 
-fun categoryColor(category: TaskCategory): Color = when (category) {
-    TaskCategory.ACADEMIC -> OrkaBlue
-    TaskCategory.PERSONAL -> Color(0xFF7CC6FE)
-    TaskCategory.PROFESSIONAL -> Color(0xFF2A9D8F)
-    TaskCategory.CLUB -> Color(0xFF8D6BFF)
-    TaskCategory.HEALTH -> Color(0xFF6BCB77)
-    TaskCategory.FINANCIAL -> Color(0xFFFFC145)
-    TaskCategory.OTHER -> OrkaTextSecondary
-}
+val OrkaFoam = Color(0xFFF3F6FB)
+
+/** Quieter text: the shaded side of the fin. */
+val OrkaMist = Color(0xFFAAB3C5)
+
+val OrkaElectric = Color(0xFF0A5CF5)
+val OrkaCyan = Color(0xFF3CC8F5)
+
+/** Only for what is late or has failed. */
+val OrkaEmber = Color(0xFFFF8A5C)
+
+/** Polished metal, lit from above like the wordmark. For numbers and headings. */
+val SilverText = Brush.verticalGradient(0f to Color.White, 0.45f to Color(0xFFEDF0F6), 1f to Color(0xFFB4BCCB))
+
+val Silver = Brush.linearGradient(
+    0f to Color.White,
+    0.5f to Color(0xFFE3E8EF),
+    1f to Color(0xFFB7C0CF),
+    start = Offset.Zero,
+    end = Offset(520f, 620f),
+)
+
+/** The wave under the logo's fin. */
+val ElectricWave = Brush.linearGradient(listOf(Color(0xFF0B49E8), Color(0xFF1492F5), Color(0xFF7DEBFA)), Offset.Zero, Offset(210f, -60f))

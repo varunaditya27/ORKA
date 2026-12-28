@@ -19,6 +19,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 kotlin {
@@ -41,7 +44,8 @@ dependencies {
     testImplementation(projects.core.testing)
     testImplementation(libs.junit4)
     testImplementation(libs.truth)
-    testImplementation("org.mockito:mockito-core:5.11.0")
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.junit)
     androidTestImplementation(projects.core.testing)
     androidTestImplementation(libs.androidx.junit)
 }

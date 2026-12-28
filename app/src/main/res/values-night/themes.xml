@@ -10,7 +10,7 @@
 
     <style name="Theme.Orka.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/orka_splash_background</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/orka_mark</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/orka_splash_mark</item>
         <item name="postSplashScreenTheme">@style/Theme.Orka</item>
     </style>
 </resources>

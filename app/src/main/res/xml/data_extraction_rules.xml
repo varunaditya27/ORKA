@@ -6,8 +6,12 @@
          history on restore or phone migration would defeat its own purpose. -->
     <cloud-backup>
         <exclude domain="file" path="model/" />
+        <!-- What this phone's own graphics driver did says nothing about another one. -->
+        <exclude domain="sharedpref" path="orka_model_guard.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="model/" />
+        <!-- What this phone's own graphics driver did says nothing about another one. -->
+        <exclude domain="sharedpref" path="orka_model_guard.xml" />
     </device-transfer>
 </data-extraction-rules>

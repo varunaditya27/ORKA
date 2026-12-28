@@ -45,4 +45,4 @@ fi
 echo "Selecting $MODEL_FILENAME as the active model..."
 adb shell "echo $MODEL_FILENAME > $DEVICE_DIR/$DEVICE_SELECTOR_FILE"
 
-echo "Done. Relaunch ORKA (or tap \"Retry Model Provisioning\" in Settings) to pick it up."
+echo "Done. Relaunch ORKA (or tap \"Offline AI\" in Settings) to pick it up."

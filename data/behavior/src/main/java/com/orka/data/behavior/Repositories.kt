@@ -2,6 +2,7 @@ package com.orka.data.behavior
 
 import android.content.Context
 import androidx.room.Room
+import com.orka.core.common.UrgencyCalculator
 import com.orka.core.database.BehaviorProfileDao
 import com.orka.core.database.MIGRATION_1_2
 import com.orka.core.database.MIGRATION_2_3
@@ -24,12 +25,16 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import java.time.Duration
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Singleton
 class RoomTaskRepository @Inject constructor(
@@ -37,7 +42,14 @@ class RoomTaskRepository @Inject constructor(
     private val reminderDao: ReminderDao,
     private val interactionDao: com.orka.core.database.InteractionDao,
 ) : TaskRepository {
-    override fun observeActiveTasks(): Flow<List<Task>> = taskDao.observeActiveTasks().map { list -> list.map { it.asExternalModel() } }
+    // Urgency is a function of time, so the score stored when a task was captured goes stale as its
+    // deadline approaches. Scoring on read keeps the list in the order it should have right now.
+    override fun observeActiveTasks(): Flow<List<Task>> = taskDao.observeActiveTasks().map { list ->
+        val now = Instant.now()
+        list.map { it.asExternalModel() }
+            .map { it.copy(urgencyScore = UrgencyCalculator.urgencyScore(it.deadline, now, it.estimatedEffortMinutes)) }
+            .sortedWith(compareByDescending<Task> { it.urgencyScore }.thenBy { it.deadline })
+    }
 
     override fun observeArchivedTasks(): Flow<List<Task>> = taskDao.observeArchivedTasks().map { list -> list.map { it.asExternalModel() } }
 
@@ -87,6 +99,10 @@ class RoomTaskRepository @Inject constructor(
         reminderDao.replaceScheduled(taskId, reminders.map { it.asEntity() })
     }
 
+    override suspend fun updateReminders(reminders: List<com.orka.core.model.ReminderEvent>) {
+        reminderDao.insertAll(reminders.map { it.asEntity() })
+    }
+
     override suspend fun markReminderDelivered(reminderId: String, firedAt: Instant) {
         reminderDao.markDelivered(reminderId, firedAt)
     }
@@ -100,7 +116,18 @@ class RoomTaskRepository @Inject constructor(
     }
 
     override suspend fun markOverdueTasks(now: Instant) {
+        // Work that wasn't done in time is late. A meeting that has been held is just over, and
+        // calling it "3 days late" until someone tidies it away would be nonsense.
+        taskDao.getOpenEvents().map { it.asExternalModel() }.forEach { event ->
+            val start = event.eventStartTime ?: event.deadline
+            val end = start.plus(Duration.ofMinutes((event.eventDurationMinutes ?: DEFAULT_EVENT_MINUTES).toLong()))
+            if (end.isBefore(now)) taskDao.updateStatus(event.id, TaskStatus.COMPLETED, start, now)
+        }
         taskDao.markOverdueTasks(now)
+    }
+
+    private companion object {
+        const val DEFAULT_EVENT_MINUTES = 60
     }
 }
 
@@ -108,6 +135,10 @@ class RoomTaskRepository @Inject constructor(
 class DefaultBehaviorProfileRepository @Inject constructor(
     private val dao: BehaviorProfileDao,
 ) : BehaviorProfileRepository {
+    // updateFromInteraction() is a read-modify-write that the alarm receiver and the UI can both
+    // reach at the same moment; unguarded, one of the two updates would be lost.
+    private val updateMutex = Mutex()
+
     override fun observeProfile(): Flow<BehaviorProfile> = dao.observe().map { it?.asExternalModel() ?: BehaviorProfile() }
 
     override suspend fun getProfile(): BehaviorProfile = dao.get()?.asExternalModel() ?: BehaviorProfile()
@@ -116,7 +147,7 @@ class DefaultBehaviorProfileRepository @Inject constructor(
         dao.upsert(profile.asEntity())
     }
 
-    override suspend fun updateFromInteraction(task: Task, event: InteractionEvent) {
+    override suspend fun updateFromInteraction(task: Task, event: InteractionEvent) = updateMutex.withLock {
         val current = getProfile()
         val nextInteractions = current.totalInteractions + 1
         val nextCompletions = current.totalCompletions + if (event.type == com.orka.core.model.InteractionType.MARK_DONE) 1 else 0
@@ -152,8 +183,20 @@ class DefaultBehaviorProfileRepository @Inject constructor(
                 snoozeRate = categorySnooze.values.average().toFloat().takeIf { !it.isNaN() } ?: 0f,
                 categorySnoozeRates = categorySnooze,
                 categoryCompletionRates = categoryCompletion,
+                averageResponseMinutes = nextAverageResponseMinutes(current.averageResponseMinutes, event),
             ).asEntity(),
         )
+    }
+
+    // Only a direct reaction to a fired reminder says anything about response time.
+    private fun nextAverageResponseMinutes(current: Int, event: InteractionEvent): Int {
+        if (event.reminderId == null || event.responseDelaySeconds <= 0) return current
+        val observed = (event.responseDelaySeconds / 60f).coerceAtMost(MAX_RESPONSE_MINUTES)
+        return (current * 0.9f + observed * 0.1f).roundToInt()
+    }
+
+    private companion object {
+        const val MAX_RESPONSE_MINUTES = 24 * 60f
     }
 }
 
@@ -166,8 +209,10 @@ object DatabaseModule {
         context,
         OrkaDatabase::class.java,
         "orka.db",
-    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-        .fallbackToDestructiveMigration(dropAllTables = true)
+    )
+        // Deliberately no fallbackToDestructiveMigration(): a forgotten migration must fail loudly
+        // in development, not silently delete every task on the phone.
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .build()
 
     @Provides

@@ -227,14 +227,12 @@ object TestFixtures {
     )
 
     fun userSettings(
-        darkModeOverride: Boolean? = null,
         onboardingCompleted: Boolean = false,
         diagnosticsEnabled: Boolean = true,
         adaptiveSchedulingEnabled: Boolean = true,
         rlSchedulingEnabled: Boolean = true,
         importedModelPath: String? = null,
     ): UserSettings = UserSettings(
-        darkModeOverride = darkModeOverride,
         onboardingCompleted = onboardingCompleted,
         diagnosticsEnabled = diagnosticsEnabled,
         adaptiveSchedulingEnabled = adaptiveSchedulingEnabled,

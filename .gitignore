@@ -17,3 +17,4 @@ model_config.yaml
 .gradle-user-home/
 .tools/
 .kotlin/
+*.p12

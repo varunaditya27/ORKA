@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 470" width="1040" height="470" role="img" aria-labelledby="architecture-title architecture-desc">
+<title id="architecture-title">How ORKA works</title>
+<desc id="architecture-desc">A sentence is read by the on-device model or, without one, by the plain reader. The checked task is saved in Room. The scheduler plans its reminders and hands them to Android's AlarmManager. The alarm screen offers a few answers, and each answer goes back to the scheduler and into the behaviour profile that shapes later plans.</desc>
+<defs><marker id="architecture-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 Z" fill="#6f7b92"/></marker><linearGradient id="silver" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b7c0cf"/></linearGradient><linearGradient id="blue" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0b3bb8"/><stop offset="1" stop-color="#1277f0"/></linearGradient><linearGradient id="dark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2533"/><stop offset="1" stop-color="#12151f"/></linearGradient></defs>
+<rect width="1040" height="470" fill="#030711"/>
+<rect x="40" y="60" width="170" height="80" rx="14" fill="url(#silver)"/>
+<text x="125.0" y="96.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#070a12">Capture</text>
+<text x="125.0" y="114.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#070a12">one sentence</text>
+<rect x="290" y="40" width="210" height="64" rx="14" fill="url(#blue)"/>
+<text x="395.0" y="68.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fb">On-device model</text>
+<text x="395.0" y="86.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#f3f6fb">Gemma 4, if installed</text>
+<rect x="290" y="120" width="210" height="64" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="395.0" y="148.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fb">Plain reader</text>
+<text x="395.0" y="166.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#aab3c5">rules, always there</text>
+<rect x="580" y="60" width="190" height="80" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="675.0" y="96.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fb">You confirm</text>
+<text x="675.0" y="114.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#aab3c5">time, reminders, or a question</text>
+<rect x="850" y="60" width="150" height="80" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="925.0" y="96.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fb">Room</text>
+<text x="925.0" y="114.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#aab3c5">tasks, reminders</text>
+<rect x="820" y="250" width="180" height="80" rx="14" fill="url(#blue)"/>
+<text x="910.0" y="278.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fb">Scheduler</text>
+<text x="910.0" y="296.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#f3f6fb">rules, then habits,</text>
+<text x="910.0" y="313.0" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#f3f6fb">then learned timing</text>
+<rect x="570" y="250" width="180" height="80" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="660.0" y="286.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fb">AlarmManager</text>
+<text x="660.0" y="304.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#aab3c5">exact alarms</text>
+<rect x="290" y="250" width="200" height="80" rx="14" fill="url(#silver)"/>
+<text x="390.0" y="286.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#070a12">Alarm screen</text>
+<text x="390.0" y="304.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#070a12">full screen, over the lock</text>
+<rect x="290" y="380" width="200" height="60" rx="14" fill="url(#dark)" stroke="#3a4458"/>
+<text x="390.0" y="406.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fb">Behaviour profile</text>
+<text x="390.0" y="424.5" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="400" fill="#aab3c5">how you answer</text>
+<path d="M210 88 L282 74" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M210 112 L282 146" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M500 74 L572 90" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M500 150 L572 114" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M770 100 L842 100" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M925 140 L925 242" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M820 290 L758 290" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M570 290 L498 290" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M390 330 L390 372" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M490 410 L917 410 Q925 410 925 402 L925 338" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<path d="M340 250 L340 226 Q340 218 348 218 L842 218 Q850 218 850 226 L850 242" fill="none" stroke="#6f7b92" stroke-width="1.6" marker-end="url(#architecture-arrow)"/>
+<rect x="534" y="209" width="132" height="18" rx="3" fill="#030711"/>
+<text x="600" y="222" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="500" fill="#3cc8f5">snooze, move, split</text>
+<rect x="631" y="401" width="138" height="18" rx="3" fill="#030711"/>
+<text x="700" y="414" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="500" fill="#3cc8f5">shapes the next plan</text>
+<rect x="906" y="183" width="37" height="18" rx="3" fill="#030711"/>
+<text x="925" y="196" text-anchor="middle" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="500" fill="#3cc8f5">plan</text>
+</svg>

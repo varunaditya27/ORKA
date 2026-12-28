@@ -1,302 +1,134 @@
-# ORKA Architecture
+<div align="center">
 
-Deep engineering blueprint for ORKA's modular Android stack, execution runtime, and reliability pipeline.
+# Architecture
 
----
+How ORKA fits together, and why it is built this way.
+
+</div>
 
 ## Table of contents
 
-1. [Module graph](#1-module-graph)
-2. [Data and state foundations](#2-data-and-state-foundations)
-3. [On-device model pipeline (ADB-first)](#3-on-device-model-pipeline-adb-first)
-4. [Parsing and draft generation](#4-parsing-and-draft-generation)
-5. [Scheduling stack](#5-scheduling-stack)
-6. [Alarm delivery and action surface](#6-alarm-delivery-and-action-surface)
-7. [Diagnostics and OEM reliability](#7-diagnostics-and-oem-reliability)
-8. [Testing strategy](#8-testing-strategy)
-9. [Device matrix and operational posture](#9-device-matrix-and-operational-posture)
-
----
-
-## 1. Module graph
-
-ORKA is a strict multi-module Gradle project with downward dependency flow and UDF-oriented boundaries.
-
-```mermaid
-flowchart TB
-  subgraph APP[App shell]
-    A[app]
-  end
-
-  subgraph FEATURE[Feature modules]
-    F1[onboarding]
-    F2[capture]
-    F3[tasks]
-    F4[taskdetail]
-    F5[archive]
-    F6[settings]
-    F7[diagnostics]
-    F8[alarm]
-  end
-
-  subgraph DATA[Data engines]
-    D1[parser]
-    D2[scheduler]
-    D3[behavior]
-    D4[execution]
-    D5[rl]
-  end
-
-  subgraph CORE[Core platform]
-    C1[common]
-    C2[model]
-    C3[database]
-    C4[designsystem]
-    C5[testing]
-  end
-
-  A --> FEATURE
-  FEATURE --> DATA
-  DATA --> CORE
-  FEATURE --> C4
-```
-
-### Architectural invariants
-
-- UI speaks through `ViewModel` + `StateFlow`.
-- Feature modules do not reach across peer feature internals.
-- Domain contracts live in `core:model`.
-- Infra details remain in data/core modules.
-
----
-
-## 2. Data and state foundations
-
-### Room persistence
-
-- Task, reminder, and interaction records persist in `core:database`.
-- Schedulers and alarms are built around stable task/reminder identity.
-
-### DataStore preferences
-
-- `UserSettings` persists onboarding completion, scheduler toggles, and theme state.
-- Model metadata surfaces through `ModelInstallState` from `ModelInstaller`.
-
-### Runtime state model
-
-- Parsing state: `ParseMode` (`GEMMA`, `FALLBACK`, `ERROR`)
-- Diagnostics state: capability + model + scheduler readiness
-- Scheduling state: rule/adaptive/RL mode selection
-
----
-
-## 3. On-device model pipeline (ADB-first)
-
-This repository targets **personal ADB installs**, not Play distribution. The model is
-deliberately kept out of the APK: it's pushed to the device once via `adb push`, and app
-builds stay lightweight regardless of how often the app itself is rebuilt/reinstalled.
-
-### Device-side placement (no build-time packaging)
-
-- Source of truth: `adb push gemma-4-E4B-it.litertlm /data/local/tmp/gemma-4-E4B-it.litertlm`,
-  a one-time manual step per device — not a Gradle task, not an APK asset.
-- `/data/local/tmp` is a world-readable location outside any app's private storage, so it
-  survives app reinstalls/updates and isn't duplicated on-disk by the app.
-- No `noCompress`/asset-packaging config needed since the model never enters the build.
-
-### First-run detection
-
-- `CompanionKitModelInstaller.installBundledModelIfAvailable()` checks, in order: (1) a prior
-  `installFromCompanionKit` copy already in app-private storage, (2) the adb-pushed file at
-  `/data/local/tmp`. The pushed file is used **directly** (no copy) — duplicating a multi-GB
-  file into app storage would waste that much disk again for no benefit.
-- `ModelInstallState` transitions to `READY` once either location is found, `NOT_INSTALLED`
-  otherwise (with a message telling the user the exact `adb push` command to run).
-- `DefaultTaskParser.parse()` re-runs this cheap detection (just `exists()`/`length()`, no I/O
-  over the model bytes) on every parse call, so a model pushed after the app is already running
-  is picked up on the next capture without needing a restart.
-- Onboarding/settings expose status + a manual retry action, without requiring path entry.
-
-### Inference pipeline
-
-- Runs on `com.google.ai.edge.litertlm:litertlm-android`'s Kotlin `Engine`/`Conversation` API
-  (successor to MediaPipe `LlmInference`, which is now maintenance-only and does not gain
-  new capabilities).
-- `GemmaEngineHolder` keeps one warm `Engine` for the process lifetime, guarded by a mutex held
-  for the *entire* duration of each call (not just creation) — a native engine closed mid-inference
-  from another coroutine is a JNI-level use-after-close, not something a Kotlin exception handler
-  can recover from. Real-device measurement showed `Engine.initialize()` can take minutes rather
-  than seconds for a multi-gigabyte model (largely storage-bound page-fault time), so
-  `RootViewModel` proactively warms the engine at app startup rather than waiting for the user's
-  first capture to pay that cost.
-- Engine creation cascades **NPU → GPU → CPU**, using whichever backend actually initializes on
-  this device; CPU is the guaranteed-available last resort, with an explicit thread count
-  (`Runtime.getRuntime().availableProcessors()`) rather than leaving it unspecified. `maxNumTokens`
-  is set generously (8192) to comfortably cover the largest system prompt plus a full JSON
-  response — it's the engine's *total* context budget (prompt + output combined), not an
-  output-only cap. `cacheDir` is set to the app's cache directory.
-- Every Gemma call site (parse, split, reschedule, snooze, clarification) sends its static
-  rules/schema/examples as a proper `ConversationConfig.systemInstruction`, not mixed into the
-  same message as the per-call dynamic details — models commonly weight system-role content
-  differently than same-turn user content.
-- `model_config.yaml` (PC-side, gitignored — see `model_config.yaml.example`) can point at a
-  different pushed `.litertlm` file for side-by-side evaluation; `scripts/push_model.sh` pushes
-  it (skipping the transfer if an identical file is already on-device) and writes the on-device
-  selector file `CompanionKitModelInstaller` checks with the highest priority.
-- `DefaultTaskParser.parse()` only attempts Gemma inference when the installed model file is
-  above a minimum valid size threshold (10MB) — a corrupt/placeholder file transparently falls
-  back to the regex parser instead of silently reporting `ParseMode.GEMMA` without ever loading
-  a model.
-
-### Backup stance
-
-- Runtime model copy (`files/model`) remains excluded from backup and transfer rules
-- Prevents oversized backup payloads and restore inconsistencies
-- The task database is **not** excluded — a personal task manager that discarded every task,
-  reminder, and interaction history entry on backup/restore or device migration would defeat
-  its own purpose; reminders past their fire time are safely pruned and future ones re-armed by
-  `AlarmRefreshWorker`/`OrkaBootReceiver` regardless of restore timing
-
----
-
-## 4. Parsing and draft generation
-
-`DefaultTaskParser` prefers Gemma-backed extraction when the on-device model is ready, with a
-deterministic regex/heuristic parser as the always-available fallback and confidence hints in
-either mode.
-
-```mermaid
-sequenceDiagram
-  participant U as User Input
-  participant P as TaskParser
-  participant V as Draft Validator
-  participant C as Capture UI
-
-  U->>P: Raw natural-language task
-  P->>P: Infer deadline/category/effort
-  P-->>C: TaskDraft + ParseMode
-  C->>V: Validate before confirm
-  V-->>C: ValidationResult
-```
-
-### Parse-mode semantics
-
-- `GEMMA`: the on-device model is ready and its response parsed into a valid draft
-- `FALLBACK`: model unavailable/too small, or its response failed to parse — the deterministic
-  regex/heuristic parser produced the draft instead
-
-> Gemma also elevates task splitting, rescheduling, snooze duration, and clarification deadline
-> suggestions beyond their mechanical defaults (see `DefaultTaskSplitter`,
-> `DefaultTaskRescheduleAdvisor`, `DefaultTaskSnoozeAdvisor`, `DefaultTaskClarificationAdvisor` in
-> `data:parser`) — each validates the model's response and falls back to its own deterministic
-> default whenever the model isn't ready or the suggestion doesn't parse, exactly like parsing
-> itself.
-
----
-
-## 5. Scheduling stack
-
-ORKA orchestrates reminders through layered policies:
-
-1. **Rule-based baseline**
-   - deterministic schedule from deadline/effort context
-2. **Adaptive mode**
-   - behavior-profile adjustments when enough interaction signal exists
-3. **RL mode**
-   - enabled when trainer readiness reaches `Ready`
-
-`SchedulerOrchestrator` chooses mode and persists resulting reminder timelines.
-
----
-
-## 6. Alarm delivery and action surface
-
-### Delivery path
-
-- Exact alarms are registered via platform alarm services.
-- Alarm UI is full-screen and action-driven (not passive notification-only).
-
-### Action composition
-
-Action surface is deterministic and bounded:
-
-- start
-- completion
-- dismiss
-- acknowledgement
-- context action (snooze/reschedule/split — each Gemma-elevated beyond its mechanical default,
-  with a validated-response-or-fallback discipline identical to parsing itself)
-
-This keeps runtime behavior predictable and testable under high urgency scenarios.
-
----
-
-## 7. Diagnostics and OEM reliability
-
-`DiagnosticsRepository` aggregates:
-
-- exact alarm permission readiness
-- notification availability (app-level toggle)
-- alarm channel readiness (channel-level — a user can mute/downgrade just this one notification
-  channel while leaving the app's notifications on overall; checked independently of the
-  app-level toggle above)
-- battery optimization posture
-- OEM action requirement
-- model availability
-- RL readiness and active scheduler mode
-
-### OEM detection posture
-
-OEM action-required handling includes:
-
-- Xiaomi
-- Realme
-- OPPO
-- OnePlus / OPlus
-
-This powers onboarding and diagnostics guidance for aggressive process management environments.
-
----
-
-## 8. Testing strategy
-
-### Unit level
-
-- JUnit4 + Truth + coroutines-test
-- fake-first contracts via `core:testing`
-- deterministic time/control with dispatcher rules
-
-### Integration/instrumentation level
-
-- Parser/installer behavior in android tests
-- app flow coverage in compose instrumentation suites
-- room DAO validation in `core:database` android tests
-- room schema migration validation via `MigrationTestHelper` (`OrkaDatabaseMigrationTest`),
-  covering each registered migration plus the full chain from the oldest supported version
-
-### Performance gates
-
-- baseline profile module
-- macrobenchmark module
-
----
-
-## 9. Device matrix and operational posture
-
-Given OEM power-management variance, ORKA validates behavior against mixed vendor policies.
-
-| Vendor family | Risk profile | Operational expectation |
-| --- | --- | --- |
-| Pixel (AOSP-like) | Low | Standard exact-alarm + notification setup |
-| Samsung (One UI) | Medium | Additional battery/deep-sleep allowlisting |
-| OnePlus/OPlus (OxygenOS) | Medium-High | Background/auto-launch + unrestricted battery |
-| Xiaomi/MIUI | High | OEM autostart/background allowances required |
-| OPPO/Realme (ColorOS) | High | Aggressive kill mitigation via OEM settings |
-
-Validated on a real OPPO/ColorOS device (API 36): onboarding correctly surfaces OEM-specific
-guidance, state-aware capability checks (exact alarms/notifications/battery/OEM) reflect real
-device state, and the device-pushed model is detected and loaded successfully.
-
----
-
-Engineered for deterministic execution under real-world Android constraints.
+1. [Overview](#1-overview)
+2. [Modules](#2-modules)
+3. [Data](#3-data)
+4. [From sentence to alarm](#4-from-sentence-to-alarm)
+5. [The language model](#5-the-language-model)
+6. [Alarms that survive](#6-alarms-that-survive)
+7. [Testing](#7-testing)
+8. [Decisions and their reasons](#8-decisions-and-their-reasons)
+
+## 1. Overview
+
+<p align="center"><img src="docs/diagrams/architecture.svg" alt="A sentence is read by the on-device model or, without one, by the plain reader. The checked task is saved in Room. The scheduler plans its reminders and hands them to Android's AlarmManager. The alarm screen offers a few answers, and each answer goes back to the scheduler and into the behaviour profile that shapes later plans." width="100%"></p>
+
+ORKA is one loop. A sentence becomes a task, the task gets reminders, a reminder rings, and the answer decides what
+happens next. Two rules shape the code:
+
+- **Every step has a version that needs no model.** The language model can improve reading, splitting, moving and
+  snoozing. It is never the only way to do any of them.
+- **The database is the truth.** Android forgets alarms on a reboot, an update or a force stop. ORKA can rebuild all of
+  them from its own tables.
+
+## 2. Modules
+
+<p align="center"><img src="docs/diagrams/modules.svg" alt="The app module depends on eight feature modules, which depend on five data modules, which depend on five core modules. The benchmark and baseline profile modules measure the app from outside." width="100%"></p>
+
+| Module | Owns |
+|---|---|
+| `app` | The two activities, navigation, the bottom bar, start-up work |
+| `feature:*` | One screen each: its Compose UI and its `ViewModel` |
+| `data:parser` | Reading sentences, the language model, and the four advisers that use it |
+| `data:scheduler` | When reminders happen: rules, habits, snoozing, moving |
+| `data:execution` | AlarmManager, the receivers, notifications, settings, the alarm check |
+| `data:behavior` | The task repository and the behaviour profile |
+| `data:rl` | The timing policy trained on the phone |
+| `core:model` | Domain types and the interfaces the modules share |
+| `core:database` | Room tables, queries and migrations |
+| `core:designsystem` | Theme, type, `litField` and the shared components |
+| `core:common` | Time formatting and urgency |
+| `core:testing` | Fakes and fixtures |
+
+Feature modules do not use each other. Screens read `StateFlow` from their `ViewModel` and call methods on it.
+
+## 3. Data
+
+Room holds five tables (schema version 4):
+
+| Table | Holds |
+|---|---|
+| `tasks` | Each task or event, open or finished |
+| `reminders` | Every reminder, planned or past, with its state |
+| `interactions` | Every answer to an alarm and every change made on a task's page |
+| `behavior_profile` | Counts and rates worked out from the answers |
+| `alarm_registry` | What was handed to AlarmManager |
+
+- A reminder moves from `SCHEDULED` to `FIRED`, `MISSED` or `CANCELLED`, and is then kept as history.
+- Urgency is worked out when tasks are read. It depends on the time left, so a stored value goes stale.
+- There is no destructive migration. A forgotten one fails loudly in development instead of deleting every task.
+- Settings live in DataStore. The trained timing policy is a small text file in the app's private storage.
+- Backups include tasks and history. They leave out the model file and the notes about which graphics driver worked,
+  because both belong to one phone.
+
+## 4. From sentence to alarm
+
+1. **Read.** `DefaultTaskParser` asks the model if it is ready and always runs `FallbackTaskParser`, a rule-based reader.
+   If the rules found a clear time and the model a different one, the screen asks "Is this time right?".
+2. **Ask.** A draft either has a future time or a reason for not having one, and each reason has its question. Separate
+   tasks from one sentence are asked about one by one. Preparation and its event share one answer.
+3. **Show.** The summary lists the exact reminders that will be saved. Removed ones stay removed.
+4. **Plan.** `SchedulerOrchestrator` chooses the plan and is the only code that writes reminders, so the alarm screen and
+   the task page cannot drift apart.
+5. **Ring.** `ReminderDelivery` decides whether a firing alarm still means anything. Deleted reminders and finished tasks
+   stay silent.
+6. **Learn.** The answer is recorded. If an alarm got no answer, that is recorded when the next one rings.
+
+The rules for times, plans and answers are in [`docs/REMINDERS.md`](docs/REMINDERS.md).
+
+## 5. The language model
+
+`LanguageModel` owns the one model the app shares. It sits behind two small interfaces, `ModelLoader` and `LoadedModel`,
+which `LiteRtModelLoader` implements. Tests put a scripted model behind the same interfaces and run the whole app on it.
+
+Loading runs on its own, so whoever waits for it can stop waiting without throwing it away. One reply is written at a
+time, and a suggestion nobody asked for gives way to a question someone did. The full behaviour, with the limits and the
+failure cases, is in [`docs/OFFLINE-AI.md`](docs/OFFLINE-AI.md).
+
+## 6. Alarms that survive
+
+- Exact alarms are set with `setExactAndAllowWhileIdle`. If the permission is taken away, ORKA falls back to inexact ones,
+  because a late reminder is better than none.
+- All alarms are set again after a reboot, an app update or a change of the exact-alarm permission, whenever the app is
+  opened, and every six hours. If reminders were missed meanwhile, the latest one of each open task is delivered at once.
+- The alarm screen has a task stack of its own. Answering returns to the app that was in use, not to ORKA.
+- The notification stays until the alarm is answered, and tapping it opens the alarm screen. Whatever withdraws a
+  reminder removes its notification too.
+- An event closes itself when its end has passed. Only unfinished work becomes late.
+
+## 7. Testing
+
+211 tests run on the computer with `./gradlew testDebugUnitTest`.
+
+| Tests | What they prove |
+|---|---|
+| Unit tests | Each rule by itself, with a regression test for each bug found |
+| Invariant tests | 60,000 generated sentences and 20,000 generated tasks never produce a crash, a past reminder or an unusable plan |
+| `AppFlowTest`, `EveryButtonTest` | The real activities, dependency graph and database, driven by taps |
+| `ModelFlowTest` | The same app with a scripted model: good, slow, confused, failing, or refusing to start |
+| Device tests | Room queries and migrations, the parser and the main flow. They need a connected phone or emulator |
+
+GitHub Actions runs them on every pull request, and on every push to `main` and `orka-v2`. It then builds a signed APK and
+publishes it as a release ([`docs/RUNNING.md`](docs/RUNNING.md#releases)).
+
+## 8. Decisions and their reasons
+
+| Decision | Reason |
+|---|---|
+| The model is copied to the phone, not packed into the app | It is several gigabytes. Outside the app it survives reinstalls, and the APK stays near 55 MB. The release build fails if a model is inside |
+| No internet permission | That ORKA sends nothing can be checked in the manifest instead of being taken on trust |
+| GPU, then CPU, and no NPU | An NPU needs vendor libraries the app does not ship and a model compiled for the exact chip |
+| Notes about crashing drivers are written to disk | A bad graphics driver takes the whole app down. Without a note, that would repeat on every launch |
+| Model replies are read leniently and checked strictly | Small models often get the meaning right and the shape of the answer wrong |
+| Suggested times are shown before they are applied | Moving a deadline without asking makes the list untrustworthy |
+| The learned policy may abstain | Acting on weights that know nothing is worse than following the rules |
+| Alarms use the ringtone channel, not the alarm channel | ORKA rings several times a day. A phone set to silent in a lecture should stay silent |
+| Indian Standard Time everywhere | It is a personal app, and one fixed zone removes a class of date errors. The cost is in [`docs/KNOWN-LIMITS.md`](docs/KNOWN-LIMITS.md) |

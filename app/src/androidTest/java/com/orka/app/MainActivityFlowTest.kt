@@ -4,10 +4,12 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.orka.core.testing.hasText
@@ -24,8 +26,8 @@ class MainActivityFlowTest {
     @Test
     fun onboardingCompletesWhenVisible_andCaptureIsReady() {
         ensureCaptureRouteReady()
-        composeRule.onNodeWithText("Analyse", useUnmergedTree = true)
-            .assert(hasText("Analyse"))
+        composeRule.onNodeWithText("Next", useUnmergedTree = true)
+            .assert(hasText("Next"))
     }
 
     @Test
@@ -34,9 +36,15 @@ class MainActivityFlowTest {
 
         createTaskAndOpenDetail(taskTitle)
 
-        composeRule.onNodeWithText("Reschedule", useUnmergedTree = true).performClick()
-        composeRule.onNodeWithText("Mark Done", useUnmergedTree = true).performClick()
-        composeRule.waitUntilTextExists("MARK_DONE")
+        composeRule.onNodeWithText("Suggest a time", useUnmergedTree = true).performClick()
+        // The actions are disabled while a reschedule is running, which the model can stretch.
+        composeRule.waitUntil(90_000) {
+            composeRule.onAllNodesWithText("Moved", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Mark done", useUnmergedTree = true).performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Marked done", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
 
         composeRule.onNodeWithText("Archive", useUnmergedTree = true).performClick()
         composeRule.waitUntilTextExists("Archive")
@@ -48,37 +56,32 @@ class MainActivityFlowTest {
     @Test
     fun topLevelNavigation_settingsAndDiagnosticsSurfacesRender() {
         ensureCaptureRouteReady()
+        composeRule.onNodeWithContentDescription("Close").performClick()
 
         composeRule.onNodeWithText("Settings", useUnmergedTree = true).performClick()
-        composeRule.waitUntilTextExists("Adaptive scheduling")
-        composeRule.onNodeWithText("Dark", useUnmergedTree = true).performClick()
-        composeRule.onNodeWithText("Light", useUnmergedTree = true).performClick()
-        composeRule.onNodeWithText("System", useUnmergedTree = true).performClick()
+        composeRule.waitUntilTextExists("Smart timing")
 
-        composeRule.onNodeWithText("Diagnostics", useUnmergedTree = true).performClick()
-        composeRule.waitUntilTextExists("Diagnostics")
-        composeRule.onNode(hasText("Scheduler mode:", substring = true), useUnmergedTree = true)
-            .assert(hasText("Scheduler mode:", substring = true))
-        composeRule.onNodeWithText("Refresh", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithText("Alarm check", useUnmergedTree = true).performClick()
+        composeRule.waitUntilTextExists("Alarm check")
+        composeRule.onNode(hasText("Next alarm", substring = true), useUnmergedTree = true)
+            .assert(hasText("Next alarm", substring = true))
 
         composeRule.onNodeWithText("Tasks", useUnmergedTree = true).performClick()
         composeRule.waitUntilTextExists("Tasks")
-        composeRule.onNode(hasText("completed |", substring = true), useUnmergedTree = true)
-            .assert(hasText("completed |", substring = true))
     }
 
     private fun ensureCaptureRouteReady() {
         composeRule.waitForIdle()
 
-        if (composeRule.hasText("Finish Setup")) {
-            // Onboarding's steps are unnumbered (a numbered "1. Exact alarms" would show a visible
-            // gap whenever a conditional step, like full-screen-intent approval, is hidden).
-            composeRule.onNodeWithText("Exact alarms", useUnmergedTree = true)
-                .assert(hasText("Exact alarms"))
-            composeRule.onNodeWithText("Finish Setup", useUnmergedTree = true).performClick()
+        if (composeRule.onAllNodesWithText("Skip for now", substring = true).fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithText("Ring on time", useUnmergedTree = true)
+                .assert(hasText("Ring on time"))
+            composeRule.onNodeWithText("Skip for now", substring = true, useUnmergedTree = true).performClick()
         }
 
-        composeRule.waitUntilTextExists("Analyse")
+        composeRule.waitUntilTextExists("Archive")
+        composeRule.onNodeWithContentDescription("New task").performClick()
+        composeRule.waitUntilTextExists("Next")
     }
 
     private fun createTaskAndOpenDetail(taskTitle: String) {
@@ -87,12 +90,12 @@ class MainActivityFlowTest {
         val input = "$taskTitle by tomorrow evening"
         composeRule.onAllNodes(hasSetTextAction()).onFirst().performTextClearance()
         composeRule.onAllNodes(hasSetTextAction()).onFirst().performTextInput(input)
-        composeRule.onNodeWithText("Analyse", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithText("Next", useUnmergedTree = true).performClick()
 
-        composeRule.waitUntilTextExists("Confirm task")
-        composeRule.onNodeWithText("Confirm", useUnmergedTree = true).performClick()
+        composeRule.waitUntilTextExists("Save task")
+        composeRule.onNodeWithText("Save task", useUnmergedTree = true).performClick()
 
-        composeRule.waitUntilTextExists("Mark Done")
+        composeRule.waitUntilTextExists("Mark done")
         composeRule.onNodeWithText(taskTitle, useUnmergedTree = true)
             .assert(hasText(taskTitle))
     }

@@ -81,7 +81,11 @@ data class AlarmCapabilities(
     val fullScreenIntentGranted: Boolean = true,
     val batteryOptimizationIgnored: Boolean = false,
     val oemActionNeeded: Boolean = false,
-)
+) {
+    /** Nothing Android can report on is keeping an alarm from ringing on time, on screen. */
+    val allGranted: Boolean
+        get() = exactAlarmsGranted && notificationsGranted && alarmChannelEnabled && fullScreenIntentGranted && batteryOptimizationIgnored
+}
 
 enum class ParseMode {
     GEMMA,
@@ -166,6 +170,14 @@ data class TaskDraft(
     val lowConfidenceFields: Set<String> = emptySet(),
     val parseMode: ParseMode = ParseMode.FALLBACK,
 )
+
+/**
+ * Work and the event it prepares for, as opposed to separate things that happened to be said in one
+ * sentence. The pair shares one moment; the others each have their own.
+ */
+fun List<TaskDraft>.isPreparationAndEvent(): Boolean =
+    size == 2 && this[0].primitiveType == PrimitiveType.TASK && this[1].primitiveType == PrimitiveType.EVENT &&
+        this[0].deadline == this[1].deadline
 
 data class TaskParseResult(
     val draft: TaskDraft,
@@ -253,7 +265,6 @@ data class DiagnosticsSnapshot(
 )
 
 data class UserSettings(
-    val darkModeOverride: Boolean? = null,
     val onboardingCompleted: Boolean = false,
     val diagnosticsEnabled: Boolean = true,
     val adaptiveSchedulingEnabled: Boolean = true,
@@ -268,12 +279,21 @@ enum class ModelAvailability {
     FAILED,
 }
 
+/** Whether an installed model actually runs; a file on disk alone says nothing about that. */
+enum class ModelEngineStatus {
+    IDLE,
+    LOADING,
+    READY,
+    FAILED,
+}
+
 data class ModelInstallState(
     val availability: ModelAvailability = ModelAvailability.NOT_INSTALLED,
     val modelPath: String? = null,
     val checksum: String? = null,
     val sizeBytes: Long = 0,
     val message: String? = null,
+    val engine: ModelEngineStatus = ModelEngineStatus.IDLE,
 )
 
 sealed interface RlReadiness {
@@ -293,7 +313,11 @@ data class RlTrainingSummary(
 )
 
 interface TaskParser {
+    /** The best reading available. With a model installed this can take seconds to minutes. */
     suspend fun parse(rawInput: String, context: ParserContext): TaskParseResult
+
+    /** The reading that needs no model, for whoever doesn't want to wait. */
+    suspend fun parseQuickly(rawInput: String, context: ParserContext): TaskParseResult
 }
 
 data class TaskSplitSuggestion(
@@ -354,6 +378,8 @@ interface TaskRepository {
     suspend fun getAllScheduledReminders(): List<ReminderEvent>
     suspend fun upsertTask(task: Task): Task
     suspend fun replaceReminders(taskId: String, reminders: List<ReminderEvent>)
+    /** Writes back changes to existing reminders (status, time) without touching the task's others. */
+    suspend fun updateReminders(reminders: List<ReminderEvent>)
     suspend fun markReminderDelivered(reminderId: String, firedAt: Instant)
     suspend fun recordInteraction(event: InteractionEvent)
     suspend fun updateTaskStatus(taskId: String, status: TaskStatus, completedAt: Instant? = null)
@@ -402,8 +428,10 @@ interface ModelInstaller {
      * inference latency. Safe to call redundantly — a no-op if already warm or the model isn't
      * ready yet. Should never throw; callers fire this from app startup and don't need to react
      * to failure (a later real Gemma call will surface it the normal way and fall back).
+     *
+     * [retry] starts over after a failure, which is otherwise remembered and not repeated.
      */
-    suspend fun warmUp()
+    suspend fun warmUp(retry: Boolean = false)
 }
 
 interface DiagnosticsRepository {
