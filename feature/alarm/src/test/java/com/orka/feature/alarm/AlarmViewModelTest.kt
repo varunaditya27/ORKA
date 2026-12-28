@@ -250,7 +250,8 @@ class AlarmViewModelTest {
 
     @Test
     fun rescheduleFallsBackToPlusOneDayWhenGemmaSuggestionUnavailable() = runTest(mainDispatcherRule.dispatcher) {
-        val originalDeadline = TestFixtures.now.minusSeconds(3600)
+        // Relative to the real clock, which is what the ViewModel reads.
+        val originalDeadline = Instant.now().minusSeconds(3600)
         val task = TestFixtures.task(id = "task-reschedule-fallback", deadline = originalDeadline)
         val reminder = TestFixtures.reminder(id = "reminder-reschedule-fallback", taskId = task.id)
         val taskRepository = FakeTaskRepository(tasks = listOf(task), reminders = listOf(reminder))

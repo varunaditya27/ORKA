@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.orka.core.model.AlarmCapabilities
 import com.orka.core.model.AlarmCapabilityState
+import com.orka.core.model.BehaviorProfileRepository
 import com.orka.core.model.DiagnosticsRepository
 import com.orka.core.model.DiagnosticsSnapshot
 import com.orka.core.model.ModelInstaller
@@ -22,6 +23,7 @@ import com.orka.core.model.SchedulerMode
 import com.orka.core.model.SettingsRepository
 import com.orka.core.model.TaskRepository
 import com.orka.core.model.UserSettings
+import com.orka.data.scheduler.ADAPTIVE_MIN_INTERACTIONS
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -31,11 +33,15 @@ import dagger.hilt.components.SingletonComponent
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 private val Context.userSettingsStore by preferencesDataStore(name = "orka_settings")
 
@@ -90,6 +96,7 @@ class PreferencesSettingsRepository @Inject constructor(
     )
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class DefaultDiagnosticsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -99,14 +106,21 @@ class DefaultDiagnosticsRepository @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val modelInstaller: ModelInstaller,
     private val rlTrainer: RlTrainer,
+    private val behaviorProfileRepository: BehaviorProfileRepository,
 ) : DiagnosticsRepository {
-    override fun observeSnapshot(): Flow<DiagnosticsSnapshot> = combine(
-        taskRepository.observeNextReminder(),
-        taskRepository.observeLastTriggeredReminder(),
+    // Permissions and battery settings change outside the app and announce nothing, so the snapshot
+    // needs an explicit nudge to query them again; none of the flows below would emit.
+    private val capabilityChecks = MutableStateFlow(0)
+
+    override fun observeSnapshot(): Flow<DiagnosticsSnapshot> = capabilityChecks.flatMapLatest { snapshots() }
+
+    private fun snapshots(): Flow<DiagnosticsSnapshot> = combine(
+        combine(taskRepository.observeNextReminder(), taskRepository.observeLastTriggeredReminder(), ::Pair),
         settingsRepository.observeSettings(),
         modelInstaller.observeState(),
         rlTrainer.observeReadiness(),
-    ) { nextReminder, lastTriggeredReminder, settings, modelState, readiness ->
+        behaviorProfileRepository.observeProfile(),
+    ) { (nextReminder, lastTriggeredReminder), settings, modelState, readiness, profile ->
         val capabilities = queryAlarmCapabilities(context, alarmManager, notificationManager)
         val capabilityState = deriveCapabilityState(capabilities)
         DiagnosticsSnapshot(
@@ -115,21 +129,26 @@ class DefaultDiagnosticsRepository @Inject constructor(
             nextReminder = nextReminder,
             lastFiredReminder = lastTriggeredReminder,
             modelInstallState = modelState,
-            activeSchedulerMode = resolveActiveSchedulerMode(settings, readiness),
+            activeSchedulerMode = resolveActiveSchedulerMode(settings, readiness, profile.totalInteractions),
             rlReadiness = readiness,
             warnings = buildDiagnosticsWarnings(capabilityState, modelState.availability, readiness),
         )
     }
 
-    override suspend fun refreshNow(): DiagnosticsSnapshot = observeSnapshot().first()
+    override suspend fun refreshNow(): DiagnosticsSnapshot {
+        capabilityChecks.update { it + 1 }
+        return snapshots().first()
+    }
 }
 
 internal fun resolveActiveSchedulerMode(
     settings: UserSettings,
     readiness: RlReadiness,
+    totalInteractions: Int,
 ): SchedulerMode = when {
     settings.rlSchedulingEnabled && readiness is RlReadiness.Ready -> SchedulerMode.RL
-    settings.adaptiveSchedulingEnabled -> SchedulerMode.ADAPTIVE
+    // Same gate SchedulerOrchestrator applies: enabled is not yet active.
+    settings.adaptiveSchedulingEnabled && totalInteractions >= ADAPTIVE_MIN_INTERACTIONS -> SchedulerMode.ADAPTIVE
     else -> SchedulerMode.RULE_BASED
 }
 

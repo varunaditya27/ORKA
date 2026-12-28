@@ -2,15 +2,11 @@ package com.orka.data.parser
 
 import android.content.Context
 import com.orka.core.model.ClarificationReason
-import com.orka.core.model.PreEventProfile
 import com.orka.core.model.PrimitiveType
-import com.orka.core.common.UrgencyCalculator
 import com.orka.core.model.ModelAvailability
 import com.orka.core.model.ModelInstallState
 import com.orka.core.model.ModelInstaller
-import com.orka.core.model.ParseMode
 import com.orka.core.model.ParserContext
-import com.orka.core.model.TaskCategory
 import com.orka.core.model.TaskDraft
 import com.orka.core.model.BehaviorProfile
 import com.orka.core.model.RescheduleSuggestion
@@ -31,22 +27,24 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import java.io.File
 import java.security.MessageDigest
-import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
-import java.time.Month
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.time.temporal.TemporalAdjusters
-import java.util.Locale
-import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,7 +52,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -64,7 +61,6 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 private const val MODEL_FILE_NAME = "gemma-4-E4B-it.litertlm"
 private const val MODEL_CONFIG_FILE_NAME = "orka_model_config.txt"
@@ -80,15 +76,6 @@ private const val MODEL_MIN_VALID_SIZE_BYTES = 10 * 1024 * 1024L
 // the 4B model legitimately taking well past the previous 20s value under real load — 60s is a
 // generous ceiling for genuine inference time without being effectively unbounded.
 private const val GEMMA_INFERENCE_TIMEOUT_MS = 60_000L
-
-// Engine(...).initialize() loads the multi-gigabyte model file — real-device testing showed this
-// alone taking several minutes (page-fault-heavy, storage-speed-bound), nowhere near the "~10s"
-// this code originally assumed. This timeout is a last-resort safety net against a genuine
-// hang, not a bound on normal slow-but-progressing loads: withTimeout can only act once the
-// underlying blocking JNI call actually yields control back (it cannot forcibly abort a native
-// call that never checks for interruption), so in practice this mainly prevents the *coroutine
-// bookkeeping* from waiting forever if initialize() does eventually return control very late.
-private const val GEMMA_MODEL_LOAD_TIMEOUT_MS = 300_000L
 
 /**
  * Manually `adb push`ed once to this well-known, world-readable device path — never bundled
@@ -114,52 +101,52 @@ private const val DEVICE_PUSHED_MODEL_DIR = "/data/local/tmp"
 // Copying that reference value verbatim would have left negative room for a response on nearly
 // every real call. 4096 comfortably covers the largest prompt plus a generous output budget
 // (even the two-object DERIVED_TASK_EVENT array) with real margin, not just enough to not
-// immediately break.
+// immediately break. Doubled to 8192 for headroom, since the budget is a ceiling, not a reservation.
 private const val GEMMA_MAX_NUM_TOKENS = 8192
 
 /**
- * Holds a single warm [Engine] for the lifetime of the process. Engine.initialize() can take
- * up to ~10s, so re-creating it per parse (or per ViewModel instance) would make every capture
- * pay that cost. Guarded by a mutex since parse() may be invoked concurrently.
+ * Holds a single warm [Engine] for the lifetime of the process. Loading one takes from seconds to
+ * minutes, so re-creating it per call (or per ViewModel instance) would make every capture pay that.
  */
 private object GemmaEngineHolder {
     private val mutex = Mutex()
     private var engine: Engine? = null
+
+    @Volatile
     private var loadedModelPath: String? = null
 
-    // Holds the mutex for the *entire* call, not just engine creation — getOrCreate() used to
-    // release the lock as soon as it returned an Engine reference, leaving a real window where
-    // reset() (reachable from Settings' "Reset Model" button, or a model reinstall) could close
-    // that same Engine out from under another coroutine mid-inference (conversation.sendMessage()
-    // can run for seconds, well past GEMMA_INFERENCE_TIMEOUT_MS's own grace period). A native
-    // engine being closed mid-generate is a use-after-close from the JNI side, not a Kotlin
-    // exception something here could catch — undefined behavior up to and including a crash.
-    // Serializing every Gemma call through one critical section also matches reality: a single
-    // on-device Engine instance has no real concurrent-inference support to lose by doing this.
+    /** True once the model is in memory, i.e. a call costs only inference. */
+    fun isWarm(modelPath: String): Boolean = loadedModelPath == modelPath
+
+    // Holds the mutex for the *entire* call, not just engine creation: a native engine closed by
+    // reset() while another coroutine is mid-inference is a use-after-close on the JNI side, which
+    // no exception handler here could recover from. A single on-device Engine has no concurrent
+    // inference to lose by serializing.
     suspend fun <T> use(modelPath: String, context: Context, block: suspend (Engine) -> T): T = mutex.withLock {
-        val existing = engine
-        val activeEngine = if (existing != null && loadedModelPath == modelPath) {
-            existing
+        val current = engine
+        val active = if (current != null && loadedModelPath == modelPath) {
+            current
         } else {
-            existing?.close()
-            engine = null
-            loadedModelPath = null
-            val created = withTimeout(GEMMA_MODEL_LOAD_TIMEOUT_MS) {
-                withContext(Dispatchers.IO) {
-                    createEngine(modelPath, context)
+            closeEngine()
+            // Loading is one blocking native call that cannot be interrupted. It must therefore not
+            // be cancellable either: a caller that goes away (screen closed) or a timeout would drop
+            // the finished engine on return, leaking gigabytes and making the next call start over.
+            withContext(NonCancellable + Dispatchers.IO) {
+                createEngine(modelPath, context).also {
+                    engine = it
+                    loadedModelPath = modelPath
                 }
             }
-            engine = created
-            loadedModelPath = modelPath
-            created
         }
-        block(activeEngine)
+        block(active)
     }
 
-    suspend fun reset() = mutex.withLock {
+    suspend fun reset() = mutex.withLock { closeEngine() }
+
+    private fun closeEngine() {
+        loadedModelPath = null
         engine?.close()
         engine = null
-        loadedModelPath = null
     }
 
     // Neither NPU nor GPU delegate support is guaranteed on every device/vendor/driver
@@ -219,6 +206,65 @@ private fun Message.asText(): String =
 private fun Engine.createConversationWithSystemInstruction(systemInstruction: String): Conversation =
     createConversation(ConversationConfig(systemInstruction = Contents.of(systemInstruction)))
 
+/**
+ * One request/response round with the model, or null if it failed or ran out of time.
+ *
+ * With [onlyIfWarm] the call is skipped unless the model is already loaded: for suggestions nobody
+ * asked for, spending minutes of storage and CPU on a cold load is worse than the default answer.
+ */
+private suspend fun askGemma(
+    modelFile: File,
+    context: Context,
+    systemInstruction: String,
+    userMessage: String,
+    onlyIfWarm: Boolean = false,
+): String? {
+    val path = modelFile.absolutePath
+    if (onlyIfWarm && !GemmaEngineHolder.isWarm(path)) return null
+    return try {
+        GemmaEngineHolder.use(path, context) { engine ->
+            engine.createConversationWithSystemInstruction(systemInstruction).use { it.generate(userMessage) }
+        }
+    } catch (e: CancellationException) {
+        // The caller is gone. Swallowing this would carry on doing work for a closed screen.
+        throw e
+    } catch (e: Throwable) {
+        e.printStackTrace()
+        null
+    }
+}
+
+/**
+ * sendMessage() blocks in native code and never checks for cancellation, so wrapping it in
+ * withTimeout() would only throw the answer away *after* waiting for it in full. Instead a watchdog
+ * tells the native side to stop, both on timeout and when the calling coroutine is cancelled.
+ */
+@OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class) // CoroutineStart.ATOMIC: the finally block must always run
+private suspend fun Conversation.generate(userMessage: String): String? = coroutineScope {
+    val finished = AtomicBoolean(false)
+    val timedOut = AtomicBoolean(false)
+    val watchdog = launch(Dispatchers.Default, start = CoroutineStart.ATOMIC) {
+        try {
+            delay(GEMMA_INFERENCE_TIMEOUT_MS)
+            timedOut.set(true)
+        } finally {
+            if (!finished.get()) runCatching { cancelProcess() }
+        }
+    }
+    try {
+        val reply = withContext(Dispatchers.IO) {
+            try {
+                sendMessage(userMessage)
+            } finally {
+                finished.set(true)
+            }
+        }
+        if (timedOut.get()) null else reply.asText()
+    } finally {
+        watchdog.cancelAndJoin()
+    }
+}
+
 // Static half of parse()'s prompt — classification rules, temporal resolution rules,
 // time-of-day/AM-PM defaults, the output schema, and worked examples. None of this changes
 // between calls, so it's the system instruction; only the current date/time context and the
@@ -236,7 +282,7 @@ private val PARSE_SYSTEM_INSTRUCTION = """
        - If specified time is > 30 minutes in future -> resolve to today.
        - If specified time is <= 30 minutes in future -> resolve to today, flag deadline_confidence: 0.6.
        - If specified time has already passed today -> resolve to tomorrow.
-    2. "Tomorrow": calendar day following current IST date.
+    2. "Tomorrow": calendar day following current IST date. "Day after tomorrow": two days after it.
     3. "Tonight"/"This evening": today. "Tonight" defaults to 21:00 IST. "This evening" defaults to 18:00 IST.
     4. "This morning"/"This afternoon": "This morning" defaults to 09:00 IST. "This afternoon" defaults to 14:00 IST. If already passed, set clarification_needed: true and clarification_reason: "morning_passed".
     5. Named day:
@@ -259,7 +305,7 @@ private val PARSE_SYSTEM_INSTRUCTION = """
 
     AM/PM INFERENCE:
     - 1 to 6 with no AM/PM -> PM.
-    - 7 to 11 with no AM/PM -> AM if morning keyword, otherwise PM if current time is morning, AM if current time is evening.
+    - 7 to 11 with no AM/PM -> AM if a morning keyword is present or the date is not today; for today, whichever of AM or PM comes next after the current time.
     - 12 with no AM/PM -> noon (12pm) unless midnight/raat is present.
 
     OUTPUT SCHEMA:
@@ -291,17 +337,6 @@ private val PARSE_SYSTEM_INSTRUCTION = """
     Output: [{"primitive_type":"TASK","title":"Prepare slides","description":"Prepare slides for Monday presentation","deadline_timestamp":"2025-04-07T09:00:00+05:30","deadline_confidence":0.65,"event_start_time":null,"event_duration_minutes":null,"pre_event_profile":null,"clarification_needed":false,"clarification_reason":null,"resolved_timezone":"Asia/Kolkata","temporal_expression_raw":"Monday","category":"PROFESSIONAL","estimated_effort_minutes":120},{"primitive_type":"EVENT","title":"Presentation","description":"Prepare slides for Monday presentation","deadline_timestamp":"2025-04-07T09:00:00+05:30","deadline_confidence":0.65,"event_start_time":"2025-04-07T09:00:00+05:30","event_duration_minutes":60,"pre_event_profile":"MEETING","clarification_needed":false,"clarification_reason":null,"resolved_timezone":"Asia/Kolkata","temporal_expression_raw":"Monday","category":"PROFESSIONAL","estimated_effort_minutes":120}]
 """.trimIndent()
 
-private fun cleanJson(input: String): String {
-    var cleaned = input.trim()
-    if (cleaned.startsWith("```")) {
-        cleaned = cleaned.substringAfter("\n")
-        if (cleaned.endsWith("```")) {
-            cleaned = cleaned.substringBeforeLast("```")
-        }
-    }
-    return cleaned.trim()
-}
-
 /** Shared by [DefaultTaskParser] and [DefaultTaskSplitter]: is the on-device model actually usable? */
 private fun resolveReadyModelFile(modelState: com.orka.core.model.ModelInstallState): File? {
     val modelFile = modelState.modelPath?.let(::File)
@@ -312,38 +347,7 @@ private fun resolveReadyModelFile(modelState: com.orka.core.model.ModelInstallSt
     return if (ready) modelFile else null
 }
 
-private val IST_ZONE_ID: ZoneId = ZoneId.of("Asia/Kolkata")
-private const val MONTH_PATTERN = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
-private val DURATION_REGEX = Regex("""\bin\s+(\d+)\s*(minutes?|mins?|hours?|hrs?|days?)\b""")
-private val TIME_WITH_AM_PM_REGEX = Regex("""\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b""")
-private val BARE_TIME_REGEX = Regex("""\b(?:at|by|before)\s+(\d{1,2})(?::(\d{2}))?\b""")
-private val DMY_DATE_REGEX = Regex("""\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b""")
-private val ORDINAL_MONTH_REGEX = Regex("""\b(\d{1,2})(?:st|nd|rd|th)?\s+($MONTH_PATTERN)\b""")
-private val MONTH_ORDINAL_REGEX = Regex("""\b($MONTH_PATTERN)\s+(\d{1,2})(?:st|nd|rd|th)?\b""")
-
-private data class TemporalResolution(
-    val resolvedInstant: Instant? = null,
-    val confidence: Float = 0f,
-    val clarificationReason: ClarificationReason? = null,
-    val temporalExpressionRaw: String? = null,
-    val lowConfidenceFields: Set<String> = emptySet(),
-)
-
-private data class DateResolution(
-    val date: LocalDate? = null,
-    val confidence: Float = 0.95f,
-    val clarificationReason: ClarificationReason? = null,
-    val raw: String? = null,
-    val inferred: Boolean = false,
-)
-
-private data class TimeResolution(
-    val time: LocalTime? = null,
-    val confidence: Float = 0.95f,
-    val clarificationReason: ClarificationReason? = null,
-    val raw: String? = null,
-    val inferred: Boolean = false,
-)
+internal val IST_ZONE_ID: ZoneId = ZoneId.of("Asia/Kolkata")
 
 class DefaultTaskDraftValidator @Inject constructor() : TaskDraftValidator {
     override fun validate(draft: TaskDraft): TaskDraftValidationResult {
@@ -367,68 +371,6 @@ class DefaultTaskDraftValidator @Inject constructor() : TaskDraftValidator {
     }
 }
 
-@Serializable
-private data class LlmTaskDraft(
-    val primitive_type: String,
-    val title: String,
-    val description: String,
-    val deadline_timestamp: String? = null,
-    val deadline_confidence: Float = 0f,
-    val event_start_time: String? = null,
-    val event_duration_minutes: Int? = null,
-    val pre_event_profile: String? = null,
-    val clarification_needed: Boolean = false,
-    val clarification_reason: String? = null,
-    val resolved_timezone: String = "Asia/Kolkata",
-    val temporal_expression_raw: String? = null,
-    val category: String,
-    val estimated_effort_minutes: Int = 30,
-) {
-    fun toTaskDraft(rawInput: String, parseMode: ParseMode): TaskDraft {
-        val deadlineInstant = deadline_timestamp?.let { 
-            runCatching { ZonedDateTime.parse(it).toInstant() }.getOrNull()
-        }
-        val eventStartInstant = event_start_time?.let {
-            runCatching { ZonedDateTime.parse(it).toInstant() }.getOrNull()
-        }
-        val primType = runCatching { PrimitiveType.valueOf(primitive_type) }.getOrElse { PrimitiveType.TASK }
-        val profile = pre_event_profile?.let {
-            runCatching { PreEventProfile.valueOf(it) }.getOrNull()
-        }
-        val reason = clarification_reason?.let {
-            runCatching { ClarificationReason.valueOf(it) }.getOrNull()
-        }
-        val cat = runCatching { TaskCategory.valueOf(category) }.getOrElse { TaskCategory.OTHER }
-
-        val lowConfidence = buildSet {
-            if (deadline_confidence < 0.75f) add("deadline")
-            if (title.length < 6) add("title")
-        }
-
-        return TaskDraft(
-            rawInput = rawInput,
-            title = title,
-            description = description,
-            deadline = deadlineInstant,
-            deadlineConfidence = deadline_confidence,
-            primitiveType = primType,
-            eventStartTime = eventStartInstant,
-            eventDurationMinutes = event_duration_minutes,
-            preEventProfile = profile,
-            linkedEntityId = null,
-            clarificationNeeded = clarification_needed,
-            clarificationReason = reason,
-            resolvedTimezone = resolved_timezone,
-            temporalExpressionRaw = temporal_expression_raw,
-            category = cat,
-            estimatedEffortMinutes = estimated_effort_minutes,
-            urgencyScore = deadlineInstant?.let { UrgencyCalculator.urgencyScore(it, Instant.now(), estimated_effort_minutes) } ?: 1f,
-            lowConfidenceFields = lowConfidence,
-            parseMode = parseMode,
-        )
-    }
-}
-
 class DefaultTaskParser @Inject constructor(
     @ApplicationContext private val context: Context,
     private val modelInstaller: ModelInstaller,
@@ -439,13 +381,10 @@ class DefaultTaskParser @Inject constructor(
         // launch is picked up on the very next capture without requiring a restart.
         val modelFile = resolveReadyModelFile(modelInstaller.installBundledModelIfAvailable())
 
-        val parsed = if (modelFile != null) gemmaParse(rawInput, context, modelFile) else null
-
-        val finalDrafts = parsed ?: fallbackParse(
-            rawInput = rawInput,
-            context = context,
-            parseMode = ParseMode.FALLBACK,
-        )
+        val regexDrafts = FallbackTaskParser.parse(rawInput, context.now)
+        val modelDrafts = modelFile?.let { gemmaParse(rawInput, context, it) }
+            ?.let { flagTimeDisagreement(it, reference = regexDrafts.first()) }
+        val finalDrafts = modelDrafts ?: regexDrafts
 
         return TaskParseResult(
             draft = finalDrafts.first(),
@@ -456,10 +395,10 @@ class DefaultTaskParser @Inject constructor(
 
     private suspend fun gemmaParse(
         rawInput: String,
-        context: ParserContext,
+        parserContext: ParserContext,
         modelFile: File,
     ): List<TaskDraft>? {
-        val nowIst = context.now.withZoneSameInstant(IST_ZONE_ID)
+        val nowIst = parserContext.now.withZoneSameInstant(IST_ZONE_ID)
         val userMessage = """
             CURRENT CONTEXT:
             Date: ${nowIst.dayOfWeek.name.lowercase().replaceFirstChar { it.titlecase() }}, ${"%02d".format(nowIst.dayOfMonth)} ${nowIst.month.name.lowercase().replaceFirstChar { it.titlecase() }} ${nowIst.year}
@@ -472,123 +411,8 @@ class DefaultTaskParser @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        return try {
-            val response = GemmaEngineHolder.use(modelFile.absolutePath, this@DefaultTaskParser.context) { engine ->
-                engine.createConversationWithSystemInstruction(PARSE_SYSTEM_INSTRUCTION).use { conversation ->
-                    withTimeout(GEMMA_INFERENCE_TIMEOUT_MS) {
-                        withContext(Dispatchers.Default) {
-                            conversation.sendMessage(userMessage)
-                        }
-                    }
-                }
-            }
-            parseJsonToTaskDrafts(response.asText(), rawInput)
-        } catch (e: Throwable) {
-            e.printStackTrace()
-            null
-        }
-    }
-
-    private fun parseJsonToTaskDrafts(response: String, rawInput: String): List<TaskDraft>? {
-        val cleaned = cleanJson(response)
-        val json = Json { ignoreUnknownKeys = true }
-        return try {
-            if (cleaned.startsWith("[")) {
-                val list = json.decodeFromString<List<LlmTaskDraft>>(cleaned)
-                val drafts = list.map { it.toTaskDraft(rawInput, ParseMode.GEMMA) }
-                if (drafts.size == 2) {
-                    val linkedId = UUID.randomUUID().toString()
-                    drafts.map { it.copy(linkedEntityId = linkedId) }
-                } else {
-                    drafts
-                }
-            } else {
-                val single = json.decodeFromString<LlmTaskDraft>(cleaned)
-                listOf(single.toTaskDraft(rawInput, ParseMode.GEMMA))
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-    }
-
-    private fun fallbackParse(
-        rawInput: String,
-        context: ParserContext,
-        parseMode: ParseMode,
-    ): List<TaskDraft> {
-        val normalized = rawInput.trim()
-        val lower = normalized.lowercase(Locale.ROOT)
-        val primitiveType = classifyPrimitiveType(lower)
-        val preEventProfile = inferPreEventProfile(lower, primitiveType)
-        val temporal = resolveTemporalExpression(
-            rawInput = normalized,
-            context = context,
-            primitiveType = primitiveType,
-            preEventProfile = preEventProfile,
-        )
-
-        val category = inferCategory(normalized)
-        val effort = inferEffort(normalized)
-
-        val lowConfidence = buildSet {
-            addAll(temporal.lowConfidenceFields)
-            if (normalized.length < 6) add("title")
-        }
-
-        val linkedEntityId = if (primitiveType == PrimitiveType.DERIVED_TASK_EVENT) {
-            UUID.randomUUID().toString()
-        } else {
-            null
-        }
-
-        val deadline = temporal.resolvedInstant
-        val clarificationNeeded = temporal.clarificationReason != null
-        val confidence = if (clarificationNeeded) 0f else temporal.confidence
-        val title = inferTitle(normalized)
-
-        val baseDraft = TaskDraft(
-            rawInput = normalized,
-            title = title,
-            description = normalized,
-            deadline = if (clarificationNeeded) null else deadline,
-            deadlineConfidence = confidence,
-            primitiveType = primitiveType,
-            eventStartTime = when (primitiveType) {
-                PrimitiveType.EVENT,
-                PrimitiveType.DERIVED_TASK_EVENT,
-                -> if (clarificationNeeded) null else deadline
-                PrimitiveType.TASK -> null
-            },
-            eventDurationMinutes = inferEventDurationMinutes(lower, preEventProfile),
-            preEventProfile = preEventProfile,
-            linkedEntityId = linkedEntityId,
-            clarificationNeeded = clarificationNeeded,
-            clarificationReason = temporal.clarificationReason,
-            resolvedTimezone = IST_ZONE_ID.id,
-            temporalExpressionRaw = temporal.temporalExpressionRaw,
-            category = category,
-            estimatedEffortMinutes = effort,
-            urgencyScore = deadline?.let { UrgencyCalculator.urgencyScore(it, context.now.toInstant(), effort) } ?: 1f,
-            lowConfidenceFields = lowConfidence,
-            parseMode = parseMode,
-        )
-
-        if (primitiveType != PrimitiveType.DERIVED_TASK_EVENT || clarificationNeeded) {
-            return listOf(baseDraft)
-        }
-
-        val eventDraft = baseDraft.copy(
-            primitiveType = PrimitiveType.EVENT,
-            title = inferDerivedEventTitle(normalized),
-        )
-        val taskDraft = baseDraft.copy(
-            primitiveType = PrimitiveType.TASK,
-            preEventProfile = null,
-            eventStartTime = null,
-            title = inferDerivedTaskTitle(normalized),
-        )
-        return listOf(taskDraft, eventDraft)
+        return askGemma(modelFile, context, PARSE_SYSTEM_INSTRUCTION, userMessage)
+            ?.let { parseGemmaTaskResponse(it, rawInput, parserContext.now.toInstant()) }
     }
 
     private fun buildIssues(drafts: List<TaskDraft>): List<String> {
@@ -600,7 +424,7 @@ class DefaultTaskParser @Inject constructor(
                         ClarificationReason.NO_DEADLINE_DETECTED -> "When does this need to happen?"
                         ClarificationReason.VAGUE_TEMPORAL_EXPRESSION -> "When exactly? That time expression is too vague to schedule."
                         ClarificationReason.AMBIGUOUS_DAY_REFERENCE -> "The day reference is ambiguous. Please pick the exact date."
-                        ClarificationReason.MORNING_PASSED -> "Morning has already passed. Pick this afternoon, tomorrow morning, or a custom time."
+                        ClarificationReason.MORNING_PASSED -> "That part of the day has already passed. Pick another time."
                         ClarificationReason.AMBIGUOUS_AM_PM -> "Please confirm whether the time is AM or PM."
                         ClarificationReason.DATE_IN_PAST -> "That time has already passed. Pick tomorrow or choose another date."
                     },
@@ -612,467 +436,6 @@ class DefaultTaskParser @Inject constructor(
             if ("title" in primary.lowConfidenceFields) {
                 add("Task title looks short or ambiguous. Consider rephrasing with more detail.")
             }
-        }
-    }
-
-    private fun inferCategory(rawInput: String): TaskCategory {
-        val value = rawInput.lowercase(Locale.ROOT)
-        return when {
-            listOf("assignment", "exam", "professor", "class", "semester", "lecture").any(value::contains) -> TaskCategory.ACADEMIC
-            listOf("client", "report", "meeting", "internship", "review", "invoice").any(value::contains) -> TaskCategory.PROFESSIONAL
-            listOf("club", "event", "committee", "budget").any(value::contains) -> TaskCategory.CLUB
-            listOf("gym", "doctor", "workout", "medication").any(value::contains) -> TaskCategory.HEALTH
-            listOf("bank", "bill", "rent", "payment", "emi").any(value::contains) -> TaskCategory.FINANCIAL
-            listOf("mom", "dad", "home", "call", "personal").any(value::contains) -> TaskCategory.PERSONAL
-            else -> TaskCategory.OTHER
-        }
-    }
-
-    private fun inferEffort(rawInput: String): Int {
-        val value = rawInput.lowercase(Locale.ROOT)
-        return when {
-            listOf("quick", "call", "reply", "email").any(value::contains) -> 20
-            listOf("report", "assignment", "prepare", "presentation").any(value::contains) -> 120
-            listOf("budget", "proposal", "research").any(value::contains) -> 180
-            else -> 45
-        }
-    }
-
-    private fun resolveTemporalExpression(
-        rawInput: String,
-        context: ParserContext,
-        primitiveType: PrimitiveType,
-        preEventProfile: PreEventProfile?,
-    ): TemporalResolution {
-        val nowIst = context.now.withZoneSameInstant(IST_ZONE_ID)
-        val lowercase = rawInput.lowercase(Locale.ROOT)
-
-        if (containsVagueTemporalExpression(lowercase)) {
-            return TemporalResolution(
-                clarificationReason = ClarificationReason.VAGUE_TEMPORAL_EXPRESSION,
-                temporalExpressionRaw = extractVagueTemporalExpression(lowercase),
-            )
-        }
-
-        if (isMorningOrAfternoonPassed(lowercase, nowIst)) {
-            return TemporalResolution(
-                clarificationReason = ClarificationReason.MORNING_PASSED,
-                temporalExpressionRaw = if ("morning" in lowercase) "morning" else "afternoon",
-            )
-        }
-
-        resolveDurationExpression(lowercase, nowIst)?.let { return it }
-
-        if (!hasAnyTemporalSignal(lowercase)) {
-            return TemporalResolution(
-                clarificationReason = ClarificationReason.NO_DEADLINE_DETECTED,
-            )
-        }
-
-        val dateResolution = resolveDateExpression(lowercase, nowIst)
-        if (dateResolution.clarificationReason != null) {
-            return TemporalResolution(
-                clarificationReason = dateResolution.clarificationReason,
-                temporalExpressionRaw = dateResolution.raw,
-            )
-        }
-
-        val timeResolution = resolveTimeExpression(lowercase, nowIst)
-        if (timeResolution.clarificationReason != null) {
-            return TemporalResolution(
-                clarificationReason = timeResolution.clarificationReason,
-                temporalExpressionRaw = timeResolution.raw,
-            )
-        }
-
-        var date = dateResolution.date
-        var time = timeResolution.time
-        var confidence = maxOf(dateResolution.confidence, timeResolution.confidence).coerceIn(0f, 1f)
-        val lowConfidence = mutableSetOf<String>()
-        if (dateResolution.inferred || timeResolution.inferred) {
-            lowConfidence += "deadline"
-        }
-
-        if (date == null && time == null) {
-            return TemporalResolution(clarificationReason = ClarificationReason.NO_DEADLINE_DETECTED)
-        }
-
-        if (date == null && time != null) {
-            val todayCandidate = ZonedDateTime.of(nowIst.toLocalDate(), time, IST_ZONE_ID)
-            val minutesUntil = Duration.between(nowIst, todayCandidate).toMinutes()
-            date = when {
-                minutesUntil > 30 -> nowIst.toLocalDate().also { confidence = minOf(confidence, 0.95f) }
-                minutesUntil >= 0 -> nowIst.toLocalDate().also {
-                    confidence = minOf(confidence, 0.6f)
-                    lowConfidence += "deadline"
-                }
-                else -> nowIst.toLocalDate().plusDays(1).also { confidence = minOf(confidence, 0.9f) }
-            }
-        }
-
-        if (date != null && time == null) {
-            time = defaultTimeForContext(lowercase, primitiveType, preEventProfile)
-            confidence = minOf(confidence, 0.7f)
-            lowConfidence += "deadline"
-        }
-
-        val resolved = ZonedDateTime.of(date, time, IST_ZONE_ID)
-        if (resolved.isBefore(nowIst)) {
-            return TemporalResolution(
-                clarificationReason = ClarificationReason.DATE_IN_PAST,
-                temporalExpressionRaw = timeResolution.raw ?: dateResolution.raw,
-            )
-        }
-
-        return TemporalResolution(
-            resolvedInstant = resolved.toInstant(),
-            confidence = confidence,
-            temporalExpressionRaw = timeResolution.raw ?: dateResolution.raw,
-            lowConfidenceFields = lowConfidence,
-        )
-    }
-
-    private fun resolveDurationExpression(rawInput: String, nowIst: ZonedDateTime): TemporalResolution? {
-        val match = DURATION_REGEX.find(rawInput) ?: return null
-        val amount = match.groupValues[1].toLongOrNull() ?: return null
-        val unit = match.groupValues[2]
-
-        if (unit.startsWith("day")) {
-            val targetDate = nowIst.toLocalDate().plusDays(amount)
-            val timeResolution = resolveTimeExpression(rawInput, nowIst)
-            if (timeResolution.time != null) {
-                val resolved = ZonedDateTime.of(targetDate, timeResolution.time, IST_ZONE_ID)
-                return TemporalResolution(
-                    resolvedInstant = resolved.toInstant(),
-                    confidence = 0.95f,
-                    temporalExpressionRaw = "${match.value} ${timeResolution.raw ?: ""}".trim(),
-                )
-            }
-            val defaultTime = LocalTime.of(17, 0)
-            val resolved = ZonedDateTime.of(targetDate, defaultTime, IST_ZONE_ID)
-            return TemporalResolution(
-                resolvedInstant = resolved.toInstant(),
-                confidence = 0.85f,
-                temporalExpressionRaw = match.value,
-                lowConfidenceFields = setOf("deadline"),
-            )
-        }
-
-        val resolved = when {
-            unit.startsWith("min") -> nowIst.plusMinutes(amount)
-            unit.startsWith("hour") || unit.startsWith("hr") -> nowIst.plusHours(amount)
-            else -> nowIst
-        }
-        return TemporalResolution(
-            resolvedInstant = resolved.toInstant(),
-            confidence = 0.95f,
-            temporalExpressionRaw = match.value,
-        )
-    }
-
-    private fun resolveDateExpression(rawInput: String, nowIst: ZonedDateTime): DateResolution {
-        val today = nowIst.toLocalDate()
-
-        if ("this week" in rawInput) {
-            return DateResolution(
-                date = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY)),
-                confidence = 0.8f,
-                raw = "this week",
-                inferred = true,
-            )
-        }
-
-        if ("tomorrow" in rawInput) {
-            return DateResolution(date = today.plusDays(1), confidence = 0.95f, raw = "tomorrow")
-        }
-
-        if ("today" in rawInput || "tonight" in rawInput || "this evening" in rawInput) {
-            return DateResolution(date = today, confidence = 0.9f, raw = "today", inferred = true)
-        }
-
-        DayOfWeek.entries.forEach { day ->
-            val token = day.name.lowercase(Locale.ROOT)
-            if ("next $token" in rawInput) {
-                val nextOccurrence = today.with(TemporalAdjusters.next(day))
-                val targetDate = if (today.dayOfWeek < day) {
-                    nextOccurrence.plusWeeks(1)
-                } else {
-                    nextOccurrence
-                }
-                return DateResolution(
-                    date = targetDate,
-                    confidence = 0.9f,
-                    raw = "next $token",
-                )
-            }
-            if ("this $token" in rawInput) {
-                if (
-                    day == DayOfWeek.FRIDAY &&
-                    (nowIst.dayOfWeek == DayOfWeek.SATURDAY || nowIst.dayOfWeek == DayOfWeek.SUNDAY)
-                ) {
-                    return DateResolution(
-                        clarificationReason = ClarificationReason.AMBIGUOUS_DAY_REFERENCE,
-                        raw = "this $token",
-                    )
-                }
-                return DateResolution(
-                    date = today.with(TemporalAdjusters.nextOrSame(day)),
-                    confidence = 0.85f,
-                    raw = "this $token",
-                    inferred = true,
-                )
-            }
-            if (Regex("""\b$token\b""").containsMatchIn(rawInput)) {
-                return DateResolution(
-                    date = today.with(TemporalAdjusters.nextOrSame(day)),
-                    confidence = 0.85f,
-                    raw = token,
-                    inferred = true,
-                )
-            }
-        }
-
-        DMY_DATE_REGEX.find(rawInput)?.let { match ->
-            val day = match.groupValues[1].toIntOrNull() ?: return@let
-            val month = match.groupValues[2].toIntOrNull() ?: return@let
-            val year = match.groupValues[3].toIntOrNull()?.let { if (it < 100) it + 2000 else it } ?: today.year
-            val parsedDate = runCatching { LocalDate.of(year, month, day) }.getOrNull() ?: return@let
-            val resolvedYear = if (match.groupValues[3].isBlank() && parsedDate.isBefore(today)) parsedDate.year + 1 else parsedDate.year
-            return DateResolution(
-                date = parsedDate.withYear(resolvedYear),
-                confidence = 0.95f,
-                raw = match.value,
-            )
-        }
-
-        ORDINAL_MONTH_REGEX.find(rawInput)?.let { match ->
-            val day = match.groupValues[1].toIntOrNull() ?: return@let
-            val month = monthFromToken(match.groupValues[2]) ?: return@let
-            val candidate = runCatching { LocalDate.of(today.year, month, day) }.getOrNull() ?: return@let
-            val resolved = if (candidate.isBefore(today)) candidate.plusYears(1) else candidate
-            return DateResolution(date = resolved, confidence = 0.95f, raw = match.value)
-        }
-
-        MONTH_ORDINAL_REGEX.find(rawInput)?.let { match ->
-            val month = monthFromToken(match.groupValues[1]) ?: return@let
-            val day = match.groupValues[2].toIntOrNull() ?: return@let
-            val candidate = runCatching { LocalDate.of(today.year, month, day) }.getOrNull() ?: return@let
-            val resolved = if (candidate.isBefore(today)) candidate.plusYears(1) else candidate
-            return DateResolution(date = resolved, confidence = 0.95f, raw = match.value)
-        }
-
-        return DateResolution()
-    }
-
-    private fun resolveTimeExpression(rawInput: String, nowIst: ZonedDateTime): TimeResolution {
-        if ("eod" in rawInput || "end of day" in rawInput || "before midnight" in rawInput) {
-            return TimeResolution(time = LocalTime.of(23, 59), confidence = 0.92f, raw = "end of day")
-        }
-        if ("midnight" in rawInput) {
-            return TimeResolution(time = LocalTime.of(23, 59), confidence = 0.9f, raw = "midnight")
-        }
-        if ("mid-morning" in rawInput) {
-            return TimeResolution(time = LocalTime.of(10, 30), confidence = 0.7f, raw = "mid-morning", inferred = true)
-        }
-        if ("dawn" in rawInput || "early morning" in rawInput) {
-            return TimeResolution(time = LocalTime.of(6, 0), confidence = 0.7f, raw = "dawn", inferred = true)
-        }
-        if ("this morning" in rawInput || "today morning" in rawInput || "morning" in rawInput) {
-            return TimeResolution(time = LocalTime.of(9, 0), confidence = 0.7f, raw = "morning", inferred = true)
-        }
-        if ("this afternoon" in rawInput || "today afternoon" in rawInput || "afternoon" in rawInput) {
-            return TimeResolution(time = LocalTime.of(14, 0), confidence = 0.7f, raw = "afternoon", inferred = true)
-        }
-        if ("evening" in rawInput) {
-            return TimeResolution(time = LocalTime.of(18, 0), confidence = 0.7f, raw = "evening", inferred = true)
-        }
-        if ("late night" in rawInput) {
-            return TimeResolution(time = LocalTime.of(23, 0), confidence = 0.7f, raw = "late night", inferred = true)
-        }
-        if ("tonight" in rawInput || "night" in rawInput) {
-            return TimeResolution(time = LocalTime.of(21, 0), confidence = 0.7f, raw = "tonight", inferred = true)
-        }
-
-        TIME_WITH_AM_PM_REGEX.find(rawInput)?.let { match ->
-            val hour = match.groupValues[1].toIntOrNull() ?: return@let
-            val minute = match.groupValues[2].takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
-            val period = match.groupValues[3]
-            return TimeResolution(
-                time = parseTimeWithAmPm(hour, minute, period),
-                confidence = 0.95f,
-                raw = match.value,
-            )
-        }
-
-        BARE_TIME_REGEX.find(rawInput)?.let { match ->
-            val hour = match.groupValues[1].toIntOrNull() ?: return@let
-            val minute = match.groupValues[2].takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
-            val inferred = inferAmPmTime(hour, minute, rawInput, nowIst)
-            return TimeResolution(
-                time = inferred.first,
-                confidence = inferred.second,
-                raw = match.value,
-                inferred = true,
-            )
-        }
-
-        return TimeResolution()
-    }
-
-    private fun inferAmPmTime(hourInput: Int, minute: Int, rawInput: String, nowIst: ZonedDateTime): Pair<LocalTime, Float> {
-        val lowercase = rawInput.lowercase(Locale.ROOT)
-        if (hourInput in 13..23 || hourInput == 0) {
-            return LocalTime.of(hourInput, minute) to 0.95f
-        }
-        val hour = hourInput.coerceIn(1, 12)
-        return when {
-            hour == 12 -> {
-                val resolved = if ("midnight" in lowercase || "raat" in lowercase) {
-                    LocalTime.of(0, minute)
-                } else {
-                    LocalTime.of(12, minute)
-                }
-                resolved to 0.7f
-            }
-            hour in 1..6 -> LocalTime.of(hour + 12, minute) to 0.65f
-            hour in 7..11 && hasMorningContext(lowercase) -> LocalTime.of(hour, minute) to 0.7f
-            hour in 7..11 && nowIst.hour < 12 -> LocalTime.of(hour + 12, minute) to 0.65f
-            else -> LocalTime.of(hour, minute) to 0.65f
-        }
-    }
-
-    private fun parseTimeWithAmPm(hourInput: Int, minute: Int, period: String): LocalTime {
-        if (hourInput in 13..23 || hourInput == 0) {
-            return LocalTime.of(hourInput, minute)
-        }
-        val hour = hourInput.coerceIn(1, 12)
-        val normalizedHour = when (period.lowercase(Locale.ROOT)) {
-            "am" -> if (hour == 12) 0 else hour
-            "pm" -> if (hour == 12) 12 else hour + 12
-            else -> hour
-        }
-        return LocalTime.of(normalizedHour, minute)
-    }
-
-    private fun classifyPrimitiveType(rawInput: String): PrimitiveType {
-        val hasEventKeyword = listOf(
-            "meeting", "appointment", "interview", "standup", "call", "flight", "train", "bus", "exam", "quiz", "doctor",
-        ).any(rawInput::contains)
-        val hasPreparationKeyword = listOf("prepare", "study", "rehearse", "practice").any(rawInput::contains)
-        val hasFor = Regex("""\bfor\b""").containsMatchIn(rawInput)
-
-        return when {
-            hasPreparationKeyword && hasFor && hasEventKeyword -> PrimitiveType.DERIVED_TASK_EVENT
-            hasEventKeyword -> PrimitiveType.EVENT
-            else -> PrimitiveType.TASK
-        }
-    }
-
-    private fun inferPreEventProfile(rawInput: String, primitiveType: PrimitiveType): PreEventProfile? {
-        if (primitiveType == PrimitiveType.TASK) return null
-        return when {
-            listOf("exam", "test", "quiz", "viva", "assessment", "evaluation").any(rawInput::contains) -> PreEventProfile.EXAM
-            listOf("appointment", "doctor", "dentist", "hospital", "clinic", "consultation").any(rawInput::contains) -> PreEventProfile.APPOINTMENT
-            listOf("flight", "train", "bus", "cab", "pickup", "departure", "airport", "station").any(rawInput::contains) -> PreEventProfile.TRAVEL
-            listOf("portal", "cutoff", "closes", "closure", "registration", "deadline").any(rawInput::contains) -> PreEventProfile.DEADLINE_EVENT
-            listOf("call", "phone", "ring", "buzz").any(rawInput::contains) -> PreEventProfile.CALL
-            else -> PreEventProfile.MEETING
-        }
-    }
-
-    private fun inferEventDurationMinutes(rawInput: String, preEventProfile: PreEventProfile?): Int? {
-        Regex("""\b(\d+)\s*(hours?|hrs?)\b""").find(rawInput)?.let { return it.groupValues[1].toInt() * 60 }
-        Regex("""\b(\d+)\s*(minutes?|mins?)\b""").find(rawInput)?.let { return it.groupValues[1].toInt() }
-        return when (preEventProfile) {
-            PreEventProfile.APPOINTMENT -> 30
-            PreEventProfile.EXAM -> 180
-            PreEventProfile.CALL -> 15
-            PreEventProfile.MEETING -> 60
-            else -> null
-        }
-    }
-
-    private fun inferTitle(rawInput: String): String {
-        return rawInput
-            .substringBefore(" by ")
-            .substringBefore(" before ")
-            .substringBefore(" at ")
-            .take(80)
-            .trim()
-            .ifBlank { "Untitled task" }
-    }
-
-    private fun inferDerivedTaskTitle(rawInput: String): String {
-        return rawInput.substringBefore(" for ").trim().ifBlank { inferTitle(rawInput) }
-    }
-
-    private fun inferDerivedEventTitle(rawInput: String): String {
-        return rawInput.substringAfter(" for ", missingDelimiterValue = rawInput).trim().ifBlank { inferTitle(rawInput) }
-    }
-
-    private fun containsVagueTemporalExpression(rawInput: String): Boolean {
-        return listOf("soon", "later", "someday", "eventually").any(rawInput::contains)
-    }
-
-    private fun extractVagueTemporalExpression(rawInput: String): String? {
-        return listOf("soon", "later", "someday", "eventually").firstOrNull(rawInput::contains)
-    }
-
-    private fun hasAnyTemporalSignal(rawInput: String): Boolean {
-        val keywordSignal = listOf(
-            "today", "tomorrow", "tonight", "morning", "afternoon", "evening", "night",
-            "this week", "next week", "eod", "end of day", "midnight",
-        ).any(rawInput::contains)
-        return keywordSignal ||
-            DURATION_REGEX.containsMatchIn(rawInput) ||
-            TIME_WITH_AM_PM_REGEX.containsMatchIn(rawInput) ||
-            BARE_TIME_REGEX.containsMatchIn(rawInput) ||
-            DMY_DATE_REGEX.containsMatchIn(rawInput) ||
-            ORDINAL_MONTH_REGEX.containsMatchIn(rawInput) ||
-            MONTH_ORDINAL_REGEX.containsMatchIn(rawInput) ||
-            DayOfWeek.entries.any { Regex("""\b${it.name.lowercase(Locale.ROOT)}\b""").containsMatchIn(rawInput) }
-    }
-
-    private fun hasMorningContext(rawInput: String): Boolean {
-        return listOf("morning", "subah", "class", "lecture", "gym", "breakfast").any(rawInput::contains)
-    }
-
-    private fun isMorningOrAfternoonPassed(rawInput: String, nowIst: ZonedDateTime): Boolean {
-        val nowTime = nowIst.toLocalTime()
-        val morningRequested = "this morning" in rawInput || "today morning" in rawInput
-        val afternoonRequested = "this afternoon" in rawInput || "today afternoon" in rawInput
-        return (morningRequested && nowTime.isAfter(LocalTime.NOON)) ||
-            (afternoonRequested && nowTime.isAfter(LocalTime.of(14, 0)))
-    }
-
-    private fun defaultTimeForContext(
-        rawInput: String,
-        primitiveType: PrimitiveType,
-        preEventProfile: PreEventProfile?,
-    ): LocalTime {
-        return when {
-            "eod" in rawInput || "end of day" in rawInput || "before midnight" in rawInput || "midnight" in rawInput -> LocalTime.of(23, 59)
-            preEventProfile == PreEventProfile.EXAM -> LocalTime.of(9, 0)
-            primitiveType == PrimitiveType.EVENT || primitiveType == PrimitiveType.DERIVED_TASK_EVENT -> LocalTime.of(9, 0)
-            else -> LocalTime.of(17, 0)
-        }
-    }
-
-    private fun monthFromToken(token: String): Month? {
-        return when (token.lowercase(Locale.ROOT).take(3)) {
-            "jan" -> Month.JANUARY
-            "feb" -> Month.FEBRUARY
-            "mar" -> Month.MARCH
-            "apr" -> Month.APRIL
-            "may" -> Month.MAY
-            "jun" -> Month.JUNE
-            "jul" -> Month.JULY
-            "aug" -> Month.AUGUST
-            "sep" -> Month.SEPTEMBER
-            "oct" -> Month.OCTOBER
-            "nov" -> Month.NOVEMBER
-            "dec" -> Month.DECEMBER
-            else -> null
         }
     }
 }
@@ -1125,45 +488,31 @@ class DefaultTaskSplitter @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        return try {
-            val response = GemmaEngineHolder.use(modelFile.absolutePath, context) { engine ->
-                engine.createConversationWithSystemInstruction(SPLIT_SYSTEM_INSTRUCTION).use { conversation ->
-                    withTimeout(GEMMA_INFERENCE_TIMEOUT_MS) {
-                        withContext(Dispatchers.Default) {
-                            conversation.sendMessage(userMessage)
-                        }
-                    }
-                }
-            }
-            parseSplitResponse(response.asText(), task.estimatedEffortMinutes)
-        } catch (e: Throwable) {
-            e.printStackTrace()
-            null
-        }
+        return askGemma(modelFile, context, SPLIT_SYSTEM_INSTRUCTION, userMessage)
+            ?.let { parseSplitResponse(it, task.estimatedEffortMinutes) }
     }
 
-    private fun parseSplitResponse(response: String, totalEffort: Int): TaskSplitSuggestion? {
-        return try {
-            val parsed = Json { ignoreUnknownKeys = true }.decodeFromString<LlmTaskSplit>(cleanJson(response))
-            if (parsed.first_title.isBlank() || parsed.second_title.isBlank()) return null
-            if (parsed.first_effort_minutes <= 0 || parsed.second_effort_minutes <= 0) return null
-            // Sanity-check the model didn't wildly invent a total unrelated to the real one
-            // (e.g. hallucinating minutes that don't reflect the task's actual scope).
-            val suggestedTotal = parsed.first_effort_minutes + parsed.second_effort_minutes
-            if (suggestedTotal < totalEffort / 4 || suggestedTotal > totalEffort * 4) return null
-
-            TaskSplitSuggestion(
-                firstTitle = parsed.first_title.take(80),
-                firstEffortMinutes = parsed.first_effort_minutes,
-                secondTitle = parsed.second_title.take(80),
-                secondEffortMinutes = parsed.second_effort_minutes,
-            )
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-    }
 }
+
+internal fun parseSplitResponse(response: String, totalEffort: Int): TaskSplitSuggestion? {
+    val parsed = decodeOrNull<LlmTaskSplit>(response) ?: return null
+    if (parsed.first_title.isBlank() || parsed.second_title.isBlank()) return null
+    if (parsed.first_effort_minutes <= 0 || parsed.second_effort_minutes <= 0) return null
+    // Sanity-check the model didn't wildly invent a total unrelated to the real one
+    // (e.g. hallucinating minutes that don't reflect the task's actual scope).
+    val suggestedTotal = parsed.first_effort_minutes.toLong() + parsed.second_effort_minutes
+    if (suggestedTotal < totalEffort / 4 || suggestedTotal > totalEffort * 4L) return null
+
+    return TaskSplitSuggestion(
+        firstTitle = parsed.first_title.take(80),
+        firstEffortMinutes = parsed.first_effort_minutes,
+        secondTitle = parsed.second_title.take(80),
+        secondEffortMinutes = parsed.second_effort_minutes,
+    )
+}
+
+private inline fun <reified T> decodeOrNull(response: String): T? =
+    extractJson(response)?.let { json -> runCatching { gemmaJson.decodeFromString<T>(json) }.getOrNull() }
 
 @Serializable
 private data class LlmReschedule(
@@ -1177,7 +526,8 @@ private val RESCHEDULE_SYSTEM_INSTRUCTION = """
 
     Suggest ONE new deadline that is after the current time, ideally falls within the
     user's productive hours, and leaves enough buffer for the estimated effort. Do not
-    suggest a time more than 14 days after the original deadline.
+    suggest a time more than 14 days after the current time or the original deadline,
+    whichever is later.
 
     Fields:
     - "new_deadline": ISO 8601 string with IST offset (e.g. "2025-04-05T14:00:00+05:30")
@@ -1186,7 +536,7 @@ private val RESCHEDULE_SYSTEM_INSTRUCTION = """
     Example: TASK "Submit expense report" (ACADEMIC, 30 minutes), original deadline
     2025-04-02T23:59:00+05:30, current time 2025-04-03T08:10:00+05:30, productive hours
     9:00 to 21:00.
-    Output: {"new_deadline":"2025-04-03T10:00:00+05:30","reason":"Tomorrow morning, well within your productive hours"}
+    Output: {"new_deadline":"2025-04-03T10:00:00+05:30","reason":"This morning, well within your productive hours"}
 """.trimIndent()
 
 /**
@@ -1216,41 +566,23 @@ class DefaultTaskRescheduleAdvisor @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        return try {
-            val response = GemmaEngineHolder.use(modelFile.absolutePath, context) { engine ->
-                engine.createConversationWithSystemInstruction(RESCHEDULE_SYSTEM_INSTRUCTION).use { conversation ->
-                    withTimeout(GEMMA_INFERENCE_TIMEOUT_MS) {
-                        withContext(Dispatchers.Default) {
-                            conversation.sendMessage(userMessage)
-                        }
-                    }
-                }
-            }
-            parseRescheduleResponse(response.asText(), task.deadline)
-        } catch (e: Throwable) {
-            e.printStackTrace()
-            null
-        }
+        return askGemma(modelFile, context, RESCHEDULE_SYSTEM_INSTRUCTION, userMessage)
+            ?.let { parseRescheduleResponse(it, task.deadline, Instant.now()) }
     }
 
-    private fun parseRescheduleResponse(response: String, originalDeadline: Instant): RescheduleSuggestion? {
-        return try {
-            val parsed = Json { ignoreUnknownKeys = true }.decodeFromString<LlmReschedule>(cleanJson(response))
-            val newDeadline = runCatching { ZonedDateTime.parse(parsed.new_deadline).toInstant() }.getOrNull() ?: return null
-            val now = Instant.now()
+}
 
-            // Must actually be a real reschedule into a sane future window, not a hallucinated
-            // time in the past or absurdly far out.
-            if (newDeadline.isBefore(now.plusSeconds(60))) return null
-            if (newDeadline.isAfter(originalDeadline.plus(Duration.ofDays(14)))) return null
-            if (parsed.reason.isBlank()) return null
+internal fun parseRescheduleResponse(response: String, originalDeadline: Instant, now: Instant): RescheduleSuggestion? {
+    val parsed = decodeOrNull<LlmReschedule>(response) ?: return null
+    val newDeadline = parseModelTimestamp(parsed.new_deadline) ?: return null
 
-            RescheduleSuggestion(newDeadline = newDeadline, reason = parsed.reason.take(120))
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-    }
+    // Must be a real reschedule into a sane future window, not a hallucinated time in the past or
+    // absurdly far out. Measured from today for tasks that are already long overdue.
+    if (newDeadline.isBefore(now.plusSeconds(60))) return null
+    if (newDeadline.isAfter(maxOf(originalDeadline, now).plus(Duration.ofDays(14)))) return null
+    if (parsed.reason.isBlank()) return null
+
+    return RescheduleSuggestion(newDeadline = newDeadline, reason = parsed.reason.take(120))
 }
 
 @Serializable
@@ -1304,22 +636,11 @@ class DefaultTaskSnoozeAdvisor @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        return try {
-            val response = GemmaEngineHolder.use(modelFile.absolutePath, context) { engine ->
-                engine.createConversationWithSystemInstruction(systemInstruction).use { conversation ->
-                    withTimeout(GEMMA_INFERENCE_TIMEOUT_MS) {
-                        withContext(Dispatchers.Default) {
-                            conversation.sendMessage(userMessage)
-                        }
-                    }
-                }
-            }
-            val parsed = Json { ignoreUnknownKeys = true }.decodeFromString<LlmSnoozeMinutes>(cleanJson(response.asText()))
-            parsed.snooze_minutes.takeIf { it in minMinutes..maxMinutes }
-        } catch (e: Throwable) {
-            e.printStackTrace()
-            null
-        }
+        // Runs on every alarm without being asked for, so it must never trigger a cold model load.
+        return askGemma(modelFile, context, systemInstruction, userMessage, onlyIfWarm = true)
+            ?.let { reply -> decodeOrNull<LlmSnoozeMinutes>(reply) }
+            ?.snooze_minutes
+            ?.takeIf { it in minMinutes..maxMinutes }
     }
 }
 
@@ -1362,25 +683,10 @@ class DefaultTaskClarificationAdvisor @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        return try {
-            val response = GemmaEngineHolder.use(modelFile.absolutePath, context) { engine ->
-                engine.createConversationWithSystemInstruction(CLARIFICATION_SYSTEM_INSTRUCTION).use { conversation ->
-                    withTimeout(GEMMA_INFERENCE_TIMEOUT_MS) {
-                        withContext(Dispatchers.Default) {
-                            conversation.sendMessage(userMessage)
-                        }
-                    }
-                }
-            }
-            val parsed = Json { ignoreUnknownKeys = true }.decodeFromString<LlmClarificationDeadline>(cleanJson(response.asText()))
-            val deadline = runCatching { ZonedDateTime.parse(parsed.deadline).toInstant() }.getOrNull() ?: return null
-            val now = Instant.now()
-            if (deadline.isBefore(now.plusSeconds(60)) || deadline.isAfter(now.plus(Duration.ofDays(30)))) return null
-            deadline
-        } catch (e: Throwable) {
-            e.printStackTrace()
-            null
-        }
+        val reply = askGemma(modelFile, context, CLARIFICATION_SYSTEM_INSTRUCTION, userMessage) ?: return null
+        val deadline = parseModelTimestamp(decodeOrNull<LlmClarificationDeadline>(reply)?.deadline) ?: return null
+        val now = Instant.now()
+        return deadline.takeIf { it.isAfter(now.plusSeconds(60)) && it.isBefore(now.plus(Duration.ofDays(30))) }
     }
 }
 
@@ -1512,14 +818,20 @@ class CompanionKitModelInstaller @Inject constructor(
 
     override suspend fun reset() {
         GemmaEngineHolder.reset()
-        installedModelFile().delete()
-        state.value = ModelInstallState()
+        installMutex.withLock { installedModelFile().delete() }
+        // A model pushed to /data/local/tmp is still there and will be used by the next parse, so
+        // report what is actually available rather than a "not installed" that isn't true.
+        installBundledModelIfAvailable()
     }
 
     override suspend fun warmUp() {
         val modelFile = resolveReadyModelFile(installBundledModelIfAvailable()) ?: return
-        runCatching {
+        try {
             GemmaEngineHolder.use(modelFile.absolutePath, context) { /* engine creation itself is the point */ }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e.printStackTrace()
         }
     }
 

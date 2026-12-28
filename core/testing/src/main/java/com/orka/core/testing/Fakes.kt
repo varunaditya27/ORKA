@@ -119,8 +119,15 @@ class FakeTaskRepository(
 
     override suspend fun replaceReminders(taskId: String, reminders: List<ReminderEvent>) {
         remindersFlow.value = remindersFlow.value.toMutableMap().apply {
-            this[taskId] = reminders.sortedBy(ReminderEvent::scheduledTime)
+            // Like ReminderDao.replaceScheduled(): history (fired/missed rows) survives.
+            val history = this[taskId].orEmpty().filter { it.status != ReminderStatus.SCHEDULED }
+            this[taskId] = (history + reminders).distinctBy(ReminderEvent::id).sortedBy(ReminderEvent::scheduledTime)
         }
+    }
+
+    override suspend fun updateReminders(reminders: List<ReminderEvent>) {
+        val changed = reminders.associateBy(ReminderEvent::id)
+        remindersFlow.value = remindersFlow.value.mapValues { (_, values) -> values.map { changed[it.id] ?: it } }
     }
 
     override suspend fun markReminderDelivered(reminderId: String, firedAt: Instant) {

@@ -35,16 +35,25 @@ object TimeFormatter {
 }
 
 object UrgencyCalculator {
+    const val OVERDUE_SCORE = 5f
+
+    // Effort may only reorder tasks within the same deadline tier (tiers are 1 apart), so a big
+    // task due next month can never outrank a small one due tomorrow.
+    private const val MAX_EFFORT_BONUS = 0.9f
+    private const val FULL_BONUS_EFFORT_MINUTES = 180f
+
+    /** 1..5, higher is more urgent. Only an overdue task reaches [OVERDUE_SCORE]. */
     fun urgencyScore(deadline: Instant, now: Instant, estimatedEffortMinutes: Int): Float {
-        val hoursRemaining = Duration.between(now, deadline).toHours().coerceAtLeast(0)
+        if (deadline.isBefore(now)) return OVERDUE_SCORE
+        val hoursRemaining = Duration.between(now, deadline).toHours()
         val deadlineFactor = when {
-            hoursRemaining <= 24 -> 5f
-            hoursRemaining <= 72 -> 4f
-            hoursRemaining <= 120 -> 3f
-            else -> 2f
+            hoursRemaining <= 24 -> 4f
+            hoursRemaining <= 72 -> 3f
+            hoursRemaining <= 120 -> 2f
+            else -> 1f
         }
-        val effortFactor = (estimatedEffortMinutes / 60f).coerceIn(0.5f, 3f)
-        return (deadlineFactor + effortFactor).coerceIn(1f, 5f)
+        val effortBonus = (estimatedEffortMinutes / FULL_BONUS_EFFORT_MINUTES).coerceIn(0f, 1f) * MAX_EFFORT_BONUS
+        return deadlineFactor + effortBonus
     }
 
     fun tier(deadline: Instant, now: Instant): UrgencyTier {

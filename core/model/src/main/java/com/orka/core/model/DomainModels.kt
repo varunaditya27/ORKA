@@ -354,6 +354,8 @@ interface TaskRepository {
     suspend fun getAllScheduledReminders(): List<ReminderEvent>
     suspend fun upsertTask(task: Task): Task
     suspend fun replaceReminders(taskId: String, reminders: List<ReminderEvent>)
+    /** Writes back changes to existing reminders (status, time) without touching the task's others. */
+    suspend fun updateReminders(reminders: List<ReminderEvent>)
     suspend fun markReminderDelivered(reminderId: String, firedAt: Instant)
     suspend fun recordInteraction(event: InteractionEvent)
     suspend fun updateTaskStatus(taskId: String, status: TaskStatus, completedAt: Instant? = null)

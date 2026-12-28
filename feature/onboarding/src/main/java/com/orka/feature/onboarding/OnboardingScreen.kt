@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.designsystem.OrkaActionButton
@@ -75,9 +76,11 @@ class OnboardingViewModel @Inject constructor(
         }
     }
 
-    fun completeOnboarding() {
+    /** [onSaved] navigates away, which clears this ViewModel, so it must wait for the write. */
+    fun completeOnboarding(onSaved: () -> Unit) {
         viewModelScope.launch {
             settingsRepository.update { it.copy(onboardingCompleted = true) }
+            onSaved()
         }
     }
 }
@@ -95,6 +98,12 @@ fun OnboardingRoute(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val capabilities = state.capabilities
+
+    // Most of these grants happen in system settings; check again on the way back.
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refreshDiagnostics()
+        onPauseOrDispose { }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -216,8 +225,7 @@ fun OnboardingRoute(
             }
 
             OrkaActionButton(text = "Finish Setup", emphasis = ActionEmphasis.PRIMARY) {
-                viewModel.completeOnboarding()
-                onFinish()
+                viewModel.completeOnboarding(onSaved = onFinish)
             }
         }
     }

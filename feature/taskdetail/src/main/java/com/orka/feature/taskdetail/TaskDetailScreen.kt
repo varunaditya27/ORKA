@@ -17,30 +17,36 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
-import com.orka.core.common.UrgencyCalculator
 import com.orka.core.common.displayName
 import com.orka.core.designsystem.OrkaActionButton
 import com.orka.core.designsystem.OrkaEyebrow
 import com.orka.core.designsystem.OrkaScreenContainer
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
+import com.orka.core.designsystem.launchOrkaDateTimePicker
+import com.orka.core.model.BehaviorProfile
 import com.orka.core.model.BehaviorProfileRepository
 import com.orka.core.model.InteractionEvent
 import com.orka.core.model.InteractionType
+import com.orka.core.model.ReminderStatus
+import com.orka.core.model.RescheduleSuggestion
 import com.orka.core.model.Task
 import com.orka.core.model.TaskRepository
 import com.orka.core.model.TaskRescheduleAdvisor
 import com.orka.core.model.TaskStatus
 import com.orka.data.scheduler.SchedulerOrchestrator
+import com.orka.data.scheduler.defaultRescheduleDeadline
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -79,7 +85,8 @@ class TaskDetailViewModel @Inject constructor(
             TaskDetailUiState(
                 task = task,
                 interactions = interactions,
-                reminders = reminders,
+                // The table also keeps fired and missed reminders as history.
+                reminders = reminders.filter { it.status == ReminderStatus.SCHEDULED && it.scheduledTime.isAfter(Instant.now()) },
                 rescheduleMessage = message,
                 isProcessingAction = isProcessing,
             )
@@ -111,9 +118,14 @@ class TaskDetailViewModel @Inject constructor(
         }
     }
 
-    fun reschedule() {
+    /** Moves the task to [newDeadline], or to a suggested one when none was picked. */
+    fun reschedule(newDeadline: Instant? = null) {
         val task = uiState.value.task ?: return
         if (isProcessingAction.value) return
+        if (newDeadline != null && !newDeadline.isAfter(Instant.now())) {
+            rescheduleMessage.value = "Pick a time in the future."
+            return
+        }
         isProcessingAction.value = true
         viewModelScope.launch {
             try {
@@ -121,43 +133,35 @@ class TaskDetailViewModel @Inject constructor(
                 val profile = behaviorProfileRepository.getProfile()
                 // Prefer a deadline that respects the user's actual productive hours over blindly
                 // repeating the same time-of-day that was already missed once.
-                val suggestion = runCatching { taskRescheduleAdvisor.suggestReschedule(task, profile) }.getOrNull()
-                val newDeadline = suggestion?.newDeadline ?: task.deadline.plus(Duration.ofDays(1))
-                // Keep eventStartTime in sync with whatever delta was actually applied, rather than
-                // assuming it's always exactly one day.
-                val appliedDelta = Duration.between(task.deadline, newDeadline)
-                val updatedTask = task.copy(
-                    deadline = newDeadline,
-                    eventStartTime = task.eventStartTime?.plus(appliedDelta),
-                    updatedAt = Instant.now(),
-                    status = TaskStatus.PENDING,
-                    // Must be recomputed — it drives the Tasks list sort order
-                    // (`ORDER BY urgencyScore DESC`), and pushing the deadline out without updating
-                    // it would leave the task sorted by its old, now-stale urgency.
-                    urgencyScore = UrgencyCalculator.urgencyScore(newDeadline, Instant.now(), task.estimatedEffortMinutes),
+                val suggestion = if (newDeadline == null) suggestReschedule(task, profile) else null
+                val updatedTask = schedulerOrchestrator.reschedule(
+                    task = task,
+                    newDeadline = newDeadline ?: suggestion?.newDeadline ?: defaultRescheduleDeadline(task, Instant.now()),
+                    profile = profile,
+                    history = uiState.value.interactions,
                 )
-                taskRepository.upsertTask(updatedTask)
-                val (_, reminders) = schedulerOrchestrator.schedule(
-                    updatedTask,
-                    com.orka.core.model.SchedulingContext(
-                        profile = profile,
-                        interactionHistory = uiState.value.interactions,
-                    ),
-                )
-                schedulerOrchestrator.persistSchedule(updatedTask.id, reminders)
                 // Without this, a reschedule initiated from TaskDetail (unlike the same action on
                 // the Alarm screen) would never show up in this task's Activity timeline and would
                 // never feed the behavior profile / RL trainer.
                 val event = InteractionEvent(taskId = updatedTask.id, type = InteractionType.RESCHEDULE)
                 taskRepository.recordInteraction(event)
                 behaviorProfileRepository.updateFromInteraction(updatedTask, event)
-                rescheduleMessage.value = suggestion?.let {
-                    "Rescheduled to ${TimeFormatter.formatInstant(newDeadline)} — ${it.reason}"
-                }
+                rescheduleMessage.value = listOfNotNull(
+                    "Rescheduled to ${TimeFormatter.formatInstant(updatedTask.deadline)}",
+                    suggestion?.reason,
+                ).joinToString(" — ")
             } finally {
                 isProcessingAction.value = false
             }
         }
+    }
+
+    private suspend fun suggestReschedule(task: Task, profile: BehaviorProfile): RescheduleSuggestion? = try {
+        taskRescheduleAdvisor.suggestReschedule(task, profile)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     fun dismissTask() {
@@ -186,6 +190,7 @@ fun TaskDetailRoute(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(taskId) { viewModel.load(taskId) }
+    val context = LocalContext.current
 
     OrkaSurface {
         OrkaScreenContainer {
@@ -234,7 +239,16 @@ fun TaskDetailRoute(
                                     text = "Reschedule",
                                     emphasis = com.orka.core.model.ActionEmphasis.SECONDARY,
                                     enabled = !state.isProcessingAction,
-                                    onClick = viewModel::reschedule,
+                                    onClick = { viewModel.reschedule() },
+                                )
+                                OrkaActionButton(
+                                    text = "Pick date & time",
+                                    emphasis = com.orka.core.model.ActionEmphasis.SECONDARY,
+                                    enabled = !state.isProcessingAction,
+                                    onClick = {
+                                        val initial = maxOf(task.deadline, Instant.now()).atZone(ZoneId.systemDefault())
+                                        launchOrkaDateTimePicker(context, initial) { viewModel.reschedule(it) }
+                                    },
                                 )
                                 OrkaActionButton(
                                     text = "Dismiss task",

@@ -52,6 +52,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.orka.core.designsystem.OrkaTheme
 import java.time.Instant
+import com.orka.core.model.AlarmRegistrar
 import com.orka.core.model.ArchiveRoute
 import com.orka.core.model.CaptureRoute
 import com.orka.core.model.DiagnosticsRoute
@@ -63,6 +64,7 @@ import com.orka.core.model.TaskDetailRoute
 import com.orka.core.model.TaskRepository
 import com.orka.core.model.TasksRoute
 import com.orka.core.model.UserSettings
+import com.orka.data.execution.reminderNotificationId
 import com.orka.feature.alarm.AlarmRoute
 import com.orka.feature.archive.ArchiveRoute as ArchiveScreen
 import com.orka.feature.capture.CaptureRoute as CaptureScreen
@@ -74,6 +76,7 @@ import com.orka.feature.tasks.TasksRoute as TasksScreen
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -105,7 +108,9 @@ class MainActivity : ComponentActivity() {
         // building the wrong graph in the first place.
         splashScreen.setKeepOnScreenCondition { !rootViewModel.uiState.value.isSettingsLoaded }
         enableEdgeToEdge()
-        pendingReminderId.value = intent.getStringExtra("reminder_id")
+        // Only on a fresh start: after a rotation the same intent is still attached, and following
+        // it again would push the task on top of wherever the user has navigated since.
+        if (savedInstanceState == null) pendingReminderId.value = intent.getStringExtra("reminder_id")
         setContent {
             OrkaApp(pendingReminderId = pendingReminderId)
         }
@@ -137,16 +142,17 @@ class AlarmActivity : ComponentActivity() {
                 val reminderId by reminderIdState
                 AlarmRoute(
                     reminderId = reminderId,
-                    onComplete = {
+                    onComplete = { handledId ->
                         // OrkaAlarmReceiver posts this as ongoing/non-auto-cancel (it must survive
                         // until the user acts on it, like a real alarm) — so it has to be
                         // explicitly dismissed here once that action is taken, using the same
-                        // notification id (reminderId.hashCode()) the receiver notified with.
-                        if (reminderId.isNotEmpty()) {
+                        // notification id the receiver notified with.
+                        if (handledId.isNotEmpty()) {
                             (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)
-                                ?.cancel(reminderId.hashCode())
+                                ?.cancel(reminderNotificationId(handledId))
                         }
-                        finish()
+                        // A newer alarm may have taken over the screen meanwhile; leave it up.
+                        if (handledId == reminderIdState.value) finish()
                     },
                 )
             }
@@ -176,6 +182,7 @@ class RootViewModel @Inject constructor(
     settingsRepository: SettingsRepository,
     modelInstaller: ModelInstaller,
     private val taskRepository: TaskRepository,
+    private val alarmRegistrar: AlarmRegistrar,
 ) : ViewModel() {
 
     init {
@@ -191,6 +198,16 @@ class RootViewModel @Inject constructor(
         viewModelScope.launch {
             // AlarmRefreshWorker also does this every 6h, but that leaves a stale window right
             // after each app open/reinstall — cheap enough to just re-check on every launch too.
+            // Re-arming matters most after a force stop (some OEM "cleaners" do one), which wipes
+            // the app's alarms without sending any broadcast it could react to.
+            try {
+                alarmRegistrar.refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Never worth failing to open the app over; the periodic worker tries again.
+                e.printStackTrace()
+            }
             taskRepository.markOverdueTasks(Instant.now())
         }
     }
@@ -259,12 +276,10 @@ fun OrkaApp(
                 composable<OnboardingRoute> {
                     OnboardingScreen(
                         onGrantExactAlarmPermission = {
-                            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
-                            } else {
-                                appDetailsIntent(navController.context)
-                            }
-                            navController.context.startActivity(intent)
+                            // With the package set this opens ORKA's own switch, not a list of all apps.
+                            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                                .setData(Uri.parse("package:${navController.context.packageName}"))
+                            safeStartActivity(navController.context, intent) { appDetailsIntent(navController.context) }
                         },
                         onOpenBatterySettings = {
                             // Requests exemption for this app directly (one-tap system dialog)
@@ -313,7 +328,7 @@ fun OrkaApp(
                     TaskDetailScreen(taskId = route.taskId, onBack = { navController.popBackStack() })
                 }
                 composable<ArchiveRoute> {
-                    ArchiveScreen()
+                    ArchiveScreen(onTaskClick = { taskId -> navController.navigate(TaskDetailRoute(taskId)) })
                 }
                 composable<SettingsRoute> {
                     SettingsScreen()
@@ -350,6 +365,11 @@ private fun OrkaBottomBar(
                     // the system back button replays tab-visit history instead of behaving like a
                     // normal bottom-nav app. This is the standard pattern Google's own bottom-nav
                     // guidance recommends specifically to avoid that.
+                    // An open task is popped first: otherwise it is saved as part of its tab and
+                    // restored right away, and tapping the tab you came from appears to do nothing.
+                    if (destination?.hasRoute(TaskDetailRoute::class) == true) {
+                        navController.popBackStack<TaskDetailRoute>(inclusive = true)
+                    }
                     navController.navigate(item.route) {
                         popUpTo(navController.graph.findStartDestination().id) {
                             saveState = true
@@ -381,22 +401,36 @@ private fun safeStartActivity(context: Context, intent: Intent, fallback: () -> 
 
 private fun openDeviceSpecificOemSettings(context: Context) {
     val manufacturer = Build.MANUFACTURER.lowercase()
+    fun screen(packageName: String, className: String) = Intent().setComponent(ComponentName(packageName, className))
+    // Auto-launch screens as shipped by each vendor. None is documented or guaranteed to exist on a
+    // given ROM version, hence several per vendor and the generic screens at the end.
     val intents = buildList {
         if (manufacturer.contains("oneplus") || manufacturer.contains("oplus")) {
-            add(Intent().setComponent(ComponentName("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity")))
-            add(Intent().setComponent(ComponentName("com.oneplus.security", "com.oneplus.security.permission.PermissionActivity")))
-            add(Intent("com.oneplus.security.action.BACKGROUND_OPTIMIZE"))
+            add(screen("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"))
+            add(screen("com.oneplus.security", "com.oneplus.security.permission.PermissionActivity"))
         }
-        add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        if (listOf("oneplus", "oplus", "oppo", "realme").any(manufacturer::contains)) {
+            add(screen("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"))
+            add(screen("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"))
+            add(screen("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"))
+        }
+        if (listOf("xiaomi", "redmi", "poco").any(manufacturer::contains)) {
+            add(screen("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"))
+        }
         add(appDetailsIntent(context))
+        add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
     }
 
-    val launchableIntent = intents.firstOrNull { it.resolveActivity(context.packageManager) != null }
-        ?: appDetailsIntent(context)
-
-    try {
-        context.startActivity(launchableIntent)
-    } catch (_: ActivityNotFoundException) {
-        context.startActivity(appDetailsIntent(context))
+    // Tried one by one instead of asking resolveActivity() first: since Android 11 that reports
+    // other apps' screens as missing unless they are declared in <queries>, even when they open.
+    for (intent in intents) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: ActivityNotFoundException) {
+            // Not on this device.
+        } catch (_: SecurityException) {
+            // Present but not exported to other apps.
+        }
     }
 }

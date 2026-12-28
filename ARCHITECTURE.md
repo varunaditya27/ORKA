@@ -76,6 +76,12 @@ flowchart TB
 
 - Task, reminder, and interaction records persist in `core:database`.
 - Schedulers and alarms are built around stable task/reminder identity.
+- The `reminders` table is the source of truth for alarms; `alarm_registry` only remembers what was
+  handed to AlarmManager. A row moves from `SCHEDULED` to `FIRED`, `MISSED`, or `CANCELLED` and is
+  then kept as history.
+- Urgency is computed on read. A task's score depends on the time left, so a stored one goes stale.
+- There is no destructive migration fallback: a missing migration fails loudly instead of deleting
+  every task.
 
 ### DataStore preferences
 
@@ -148,6 +154,13 @@ builds stay lightweight regardless of how often the app itself is rebuilt/reinst
   back to the regex parser instead of silently reporting `ParseMode.GEMMA` without ever loading
   a model.
 
+- Loading the engine is not cancellable and has no timeout: it is a single blocking native call, and
+  abandoning it would leak the finished engine and restart the load on the next call.
+- Generation is capped at 60 seconds by a watchdog that calls `Conversation.cancelProcess()`. A plain
+  `withTimeout` can't interrupt the blocking call; it would only discard the answer once it arrived.
+- Snooze suggestions are only requested from an already warm engine, so an alarm never triggers a
+  cold load of a multi-gigabyte model by itself.
+
 ### Backup stance
 
 - Runtime model copy (`files/model`) remains excluded from backup and transfer rules
@@ -174,6 +187,7 @@ sequenceDiagram
 
   U->>P: Raw natural-language task
   P->>P: Infer deadline/category/effort
+  P->>P: Cross-check model time against regex time
   P-->>C: TaskDraft + ParseMode
   C->>V: Validate before confirm
   V-->>C: ValidationResult
@@ -184,6 +198,15 @@ sequenceDiagram
 - `GEMMA`: the on-device model is ready and its response parsed into a valid draft
 - `FALLBACK`: model unavailable/too small, or its response failed to parse — the deterministic
   regex/heuristic parser produced the draft instead
+
+### Guarantees
+
+- Every draft either has a time in the future or asks for clarification with a reason the UI has a
+  question for. Model output that satisfies neither is repaired or rejected.
+- `FallbackTaskParser` matches whole words, prefers explicit clock times over day parts ("tomorrow
+  morning at 8" is 8:00), and prefers the day attached to "by"/"on" over one merely mentioned.
+- When the regex parser read a clear time and the model disagrees, the deadline is flagged for
+  review; neither reading is silently preferred.
 
 > Gemma also elevates task splitting, rescheduling, snooze duration, and clarification deadline
 > suggestions beyond their mechanical defaults (see `DefaultTaskSplitter`,
@@ -199,13 +222,22 @@ sequenceDiagram
 ORKA orchestrates reminders through layered policies:
 
 1. **Rule-based baseline**
-   - deterministic schedule from deadline/effort context
+   - reminder ladder counted back from the deadline, ending with the last sensible start for the
+     estimated effort and a final hour; rungs already in the past are dropped, not fired late
+   - task reminders avoid 23:00-07:00 where the deadline allows
 2. **Adaptive mode**
-   - behavior-profile adjustments when enough interaction signal exists
+   - behavior-profile adjustments once 12 interactions exist
 3. **RL mode**
-   - enabled when trainer readiness reaches `Ready`
+   - enabled when trainer readiness reaches `Ready`: 40 interactions, 10 completions, and at least
+     one training run
+   - each step is "waited this long, then this happened", starting at capture; completion rewards go
+     to the wait that preceded them
+   - abstains (falling back to the policies above) when no delay fits or none is expected to help
+   - its pick is followed by the last sensible start and reminders 15 and 5 minutes before
 
-`SchedulerOrchestrator` chooses mode and persists resulting reminder timelines.
+`SchedulerOrchestrator` chooses mode and persists resulting reminder timelines. It also owns snoozing
+(later reminders are kept) and rescheduling (always lands in the future), so the alarm and detail
+screens can't drift apart.
 
 ---
 
@@ -216,6 +248,12 @@ ORKA orchestrates reminders through layered policies:
 - Exact alarms are registered via platform alarm services.
 - Alarm UI is full-screen and action-driven (not passive notification-only).
 
+- `ReminderDelivery` decides whether a firing alarm still means anything: deleted reminders and
+  finished tasks stay silent. It also records the previous alarm as `IGNORE` if nobody reacted.
+- Alarms are re-armed on boot, app update, exact-alarm permission changes, app launch, and every six
+  hours. If reminders were missed meanwhile, the latest one per open task is delivered right away.
+- The notification is ongoing, so whatever withdraws a reminder also removes its notification.
+
 ### Action composition
 
 Action surface is deterministic and bounded:
@@ -225,7 +263,8 @@ Action surface is deterministic and bounded:
 - dismiss
 - acknowledgement
 - context action (snooze/reschedule/split — each Gemma-elevated beyond its mechanical default,
-  with a validated-response-or-fallback discipline identical to parsing itself)
+  with a validated-response-or-fallback discipline identical to parsing itself). Split is offered for
+  tasks only, never events. "Change deadline" shows the proposed time and a picker before applying.
 
 This keeps runtime behavior predictable and testable under high urgency scenarios.
 
@@ -265,6 +304,8 @@ This powers onboarding and diagnostics guidance for aggressive process managemen
 - JUnit4 + Truth + coroutines-test
 - fake-first contracts via `core:testing`
 - deterministic time/control with dispatcher rules
+- invariant tests: 60,000 generated inputs for the parser, 20,000 generated tasks for the schedulers
+- `AppFlowTest` runs the real activities, Hilt graph, and Room database on the JVM via Robolectric
 
 ### Integration/instrumentation level
 

@@ -1,0 +1,281 @@
+package com.orka.app
+
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.PowerManager
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import com.orka.core.model.ReminderEvent
+import com.orka.core.model.ReminderStatus
+import com.orka.core.model.Task
+import com.orka.core.model.TaskCategory
+import com.orka.data.execution.OrkaAlarmReceiver
+import dagger.hilt.android.EntryPointAccessors
+import java.time.Duration
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLooper
+
+/**
+ * Drives the real activities against the real Hilt graph and Room database on the JVM, so the
+ * capture -> alarm -> act loop is checked by `./gradlew test` without a connected device.
+ */
+@RunWith(RobolectricTestRunner::class)
+class AppFlowTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val graph = EntryPointAccessors.fromApplication(context, DebugGraph::class.java)
+    private val notifications = context.getSystemService(NotificationManager::class.java)
+    private var scenario: ActivityScenario<*>? = null
+
+    @Before
+    fun setUp() = runBlocking { graph.settings().update { it.copy(onboardingCompleted = true) } }
+
+    @After
+    fun tearDown() {
+        scenario?.close()
+    }
+
+    private fun exists(text: String, substring: Boolean = false) =
+        compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty()
+
+    private fun waitFor(text: String, substring: Boolean = false) = waitUntil("'$text' on screen") { exists(text, substring) }
+
+    /** Work hops between Room's threads and the main looper, which Robolectric only runs on request. */
+    private fun waitUntil(what: String, timeoutMillis: Long = 15_000, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + timeoutMillis
+        while (!condition()) {
+            if (System.currentTimeMillis() > end) throw AssertionError("Timed out waiting for $what")
+            ShadowLooper.idleMainLooper()
+            compose.waitForIdle()
+            Thread.sleep(20)
+        }
+    }
+
+    private fun openMain(reminderId: String? = null) {
+        scenario = ActivityScenario.launch<MainActivity>(
+            Intent(context, MainActivity::class.java).putExtra("reminder_id", reminderId),
+        )
+    }
+
+    private fun openAlarm(reminderId: String) {
+        scenario = ActivityScenario.launch<AlarmActivity>(
+            Intent(context, AlarmActivity::class.java).putExtra("reminder_id", reminderId),
+        )
+    }
+
+    private fun seedTask(title: String, dueIn: Duration = Duration.ofHours(10)): Task = runBlocking {
+        graph.tasks().upsertTask(
+            Task(
+                rawInput = title,
+                title = title,
+                deadline = Instant.now().plus(dueIn).truncatedTo(ChronoUnit.MILLIS),
+                deadlineConfidence = 1f,
+                category = TaskCategory.ACADEMIC,
+                estimatedEffortMinutes = 30,
+                urgencyScore = 4f,
+            ),
+        )
+    }
+
+    private fun seedReminder(task: Task, at: Instant, status: ReminderStatus = ReminderStatus.SCHEDULED): ReminderEvent {
+        val reminder = ReminderEvent(taskId = task.id, scheduledTime = at, sequenceNumber = 1, alarmManagerId = at.hashCode(), status = status)
+        runBlocking {
+            val existing = graph.tasks().getAllScheduledReminders().filter { it.taskId == task.id }
+            graph.tasks().replaceReminders(task.id, existing + reminder)
+        }
+        return reminder
+    }
+
+    private fun fire(reminderId: String) {
+        val before = System.currentTimeMillis()
+        OrkaAlarmReceiver().onReceive(
+            context,
+            Intent(context, OrkaAlarmReceiver::class.java)
+                .setAction("com.orka.app.ALARM_TRIGGERED").putExtra("reminder_id", reminderId),
+        )
+        while (System.currentTimeMillis() - before < 1_500) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(25)
+        }
+    }
+
+    private fun captureTask(text: String) {
+        waitFor("Analyse")
+        compose.onNode(hasSetTextAction()).performTextInput(text)
+        compose.onNodeWithText("Analyse").performScrollTo().performClick()
+        waitFor("Confirm")
+        compose.onNodeWithText("Confirm").performScrollTo().performClick()
+        waitFor("Upcoming reminders")
+    }
+
+    @Test
+    fun backFromTheNewTaskReturnsToCapture() {
+        openMain()
+        captureTask("Submit form by tomorrow 5pm")
+        scenario!!.onActivity { (it as MainActivity).onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        waitFor("Analyse")
+        assertThat(exists("Upcoming reminders")).isFalse()
+    }
+
+    @Test
+    fun tappingATabFromATaskOpensThatTab() {
+        openMain()
+        captureTask("Submit form by tomorrow 5pm")
+        compose.onNodeWithText("Capture").performClick()
+        compose.waitForIdle()
+        waitFor("Analyse")
+    }
+
+    @Test
+    fun finishingATaskFromItsNotificationClearsTheNotification() {
+        val task = seedTask("Pay fees")
+        val reminder = seedReminder(task, Instant.now().minusSeconds(1))
+        fire(reminder.id)
+        assertThat(shadowOf(notifications).size()).isEqualTo(1)
+
+        openMain(reminder.id)
+        waitFor("Mark Done")
+        compose.onNodeWithText("Mark Done").performClick()
+        waitUntil("completion") { runBlocking { graph.tasks().getTask(task.id)?.completedAt != null } }
+        waitUntil("the notification to go", 5_000) { shadowOf(notifications).size() == 0 }
+    }
+
+    @Test
+    fun anAlarmForADeletedReminderStaysSilent() {
+        fire("no-such-reminder")
+        assertThat(shadowOf(notifications).size()).isEqualTo(0)
+    }
+
+    @Test
+    fun firedRemindersAreNotListedAsUpcoming() {
+        val task = seedTask("Pay fees")
+        val reminder = seedReminder(task, Instant.now().minusSeconds(60))
+        runBlocking { graph.tasks().markReminderDelivered(reminder.id, Instant.now()) }
+        openMain(reminder.id)
+        waitFor("Upcoming reminders")
+        waitFor("No reminders scheduled.")
+    }
+
+    @Test
+    fun alarmTitleIsReadable() {
+        val task = seedTask("Pay fees")
+        val reminder = seedReminder(task, Instant.now().minusSeconds(1))
+        openAlarm(reminder.id)
+        waitFor("Pay fees")
+        compose.waitForIdle()
+        val bounds = compose.onAllNodesWithText("Pay fees").onFirst().fetchSemanticsNode().boundsInWindow
+        var brightest = 0f
+        scenario!!.onActivity { activity ->
+            val root = (activity as AlarmActivity).window.decorView
+            val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+            root.draw(Canvas(bitmap))
+            for (x in bounds.left.toInt() until bounds.right.toInt()) for (y in bounds.top.toInt() until bounds.bottom.toInt()) {
+                brightest = maxOf(brightest, Color.luminance(bitmap.getPixel(x, y)))
+            }
+            System.getProperty("orka.shots")?.let { dir ->
+                java.io.File(dir, "alarm.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        }
+        // Dark alarm background: the glyphs must be light.
+        assertThat(brightest).isGreaterThan(0.6f)
+    }
+
+    @Test
+    fun grantingAPermissionShowsUpAfterRefresh() {
+        openMain()
+        waitFor("Analyse")
+        compose.onNodeWithText("Diagnostics").performClick()
+        waitFor("Alarm capability checks")
+        // Let the first real snapshot replace the placeholder one.
+        repeat(20) { ShadowLooper.idleMainLooper(); compose.waitForIdle(); Thread.sleep(50) }
+        val before = compose.onAllNodesWithText("Action needed").fetchSemanticsNodes().size
+        shadowOf(context.getSystemService(PowerManager::class.java)).setIgnoringBatteryOptimizations(context.packageName, true)
+        compose.onNodeWithText("Refresh").performScrollTo().performClick()
+        waitUntil("the battery check to turn OK", 5_000) {
+            compose.onAllNodesWithText("Action needed").fetchSemanticsNodes().size == before - 1
+        }
+    }
+
+    @Test
+    fun anUnclearTaskCanBeResolvedOrAbandoned() {
+        openMain()
+        waitFor("Analyse")
+        compose.onNode(hasSetTextAction()).performTextInput("pay the hostel bill")
+        compose.onNodeWithText("Analyse").performScrollTo().performClick()
+        waitFor("When does this need to happen?", substring = true)
+        compose.onNodeWithText("Edit the text instead").performScrollTo().performClick()
+        waitUntil("the sheet to close") { !exists("Edit the text instead") }
+
+        compose.onNodeWithText("Analyse").performScrollTo().performClick()
+        waitFor("Tomorrow · 9:00 AM")
+        compose.onNodeWithText("Tomorrow · 9:00 AM").performClick()
+        waitFor("Confirm")
+        compose.onNodeWithText("Confirm").performScrollTo().performClick()
+        waitFor("Upcoming reminders")
+    }
+
+    @Test
+    fun changingTheDeadlineFromTheAlarmShowsTheNewTimeFirst() {
+        val task = seedTask("Pay fees", dueIn = Duration.ofMinutes(20))
+        val reminder = seedReminder(task, Instant.now().minusSeconds(1))
+        openAlarm(reminder.id)
+        waitFor("Change deadline")
+        compose.onNodeWithText("Change deadline").performClick()
+        waitFor("Move to", substring = true)
+        assertThat(runBlocking { graph.tasks().getTask(task.id) }!!.deadline).isEqualTo(task.deadline)
+        compose.onNodeWithText("Move to", substring = true).performClick()
+        waitUntil("the task to move") { runBlocking { graph.tasks().getTask(task.id) }!!.deadline.isAfter(task.deadline) }
+    }
+
+    @Test
+    fun alarmForAMissingReminderClosesItself() {
+        openAlarm("gone")
+        waitUntil("the alarm screen to finish") {
+            var finishing = false
+            scenario!!.onActivity { finishing = (it as AlarmActivity).isFinishing }
+            finishing
+        }
+    }
+
+    @Test
+    fun remindersMissedWhileTheAppWasDeadAreRecoveredOnLaunch() {
+        val task = seedTask("Pay fees")
+        val missed = seedReminder(task, Instant.now().minus(Duration.ofMinutes(30)))
+        val upcoming = seedReminder(task, Instant.now().plus(Duration.ofHours(3)))
+        openMain()
+        waitUntil("the missed reminder to be re-armed") {
+            runBlocking { graph.tasks().getReminder(missed.id) }!!.scheduledTime.isAfter(Instant.now())
+        }
+        waitUntil("both alarms to be set") {
+            shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.size >= 2
+        }
+        assertThat(runBlocking { graph.tasks().getReminder(upcoming.id) }!!.scheduledTime.toEpochMilli())
+            .isEqualTo(upcoming.scheduledTime.toEpochMilli())
+    }
+}

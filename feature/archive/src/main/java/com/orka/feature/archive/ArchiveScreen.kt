@@ -44,6 +44,7 @@ class ArchiveViewModel @Inject constructor(
 
 @Composable
 fun ArchiveRoute(
+    onTaskClick: (String) -> Unit,
     viewModel: ArchiveViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -65,7 +66,7 @@ fun ArchiveRoute(
                         .weight(1f),
                 ) {
                     items(state.tasks, key = { it.id }) { task ->
-                        OrkaTaskCard(task = task)
+                        OrkaTaskCard(task = task, onClick = { onTaskClick(task.id) })
                     }
                 }
             }

@@ -1,10 +1,13 @@
 package com.orka.data.scheduler
 
+import com.orka.core.common.UrgencyCalculator
 import com.orka.core.model.AlarmRegistrar
 import com.orka.core.model.BehaviorProfile
 import com.orka.core.model.PreEventProfile
 import com.orka.core.model.PrimitiveType
+import com.orka.core.model.InteractionEvent
 import com.orka.core.model.ReminderEvent
+import com.orka.core.model.ReminderStatus
 import com.orka.core.model.RlTrainer
 import com.orka.core.model.SchedulerMode
 import com.orka.core.model.SchedulerPolicy
@@ -12,18 +15,16 @@ import com.orka.core.model.SchedulingContext
 import com.orka.core.model.SettingsRepository
 import com.orka.core.model.Task
 import com.orka.core.model.TaskRepository
+import com.orka.core.model.TaskStatus
 import java.time.Duration
 import java.time.Instant
-import java.time.LocalTime
-import java.time.ZoneId
-import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.math.max
+import kotlinx.coroutines.flow.first
 
-private val IST_ZONE_ID: ZoneId = ZoneId.of("Asia/Kolkata")
 private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
 
 class PreEventSchedulerPolicy @Inject constructor() {
@@ -43,6 +44,8 @@ class PreEventSchedulerPolicy @Inject constructor() {
                     val scheduled = anchor.minus(Duration.ofMinutes(offsetMinutes))
                     if (scheduled.isAfter(now)) {
                         val adjusted = applyQuietHoursPolicy(scheduled, offsetMinutes, anchor)
+                        // Quiet hours may have moved it, so the lead time is measured, not assumed.
+                        val minutesBefore = Duration.between(adjusted, anchor).toMinutes()
                         ReminderEvent(
                             taskId = task.id,
                             scheduledTime = adjusted,
@@ -50,8 +53,8 @@ class PreEventSchedulerPolicy @Inject constructor() {
                             alarmManagerId = 0,
                             primitiveType = PrimitiveType.EVENT,
                             preEventProfile = profile,
-                            minutesBeforeAnchor = offsetMinutes,
-                            reminderLabel = reminderLabel(task.title, profile, offsetMinutes, anchor),
+                            minutesBeforeAnchor = minutesBefore,
+                            reminderLabel = reminderLabel(task.title, profile, adjusted, anchor),
                             schedulerMode = SchedulerMode.RULE_BASED,
                         )
                     } else {
@@ -96,7 +99,7 @@ class PreEventSchedulerPolicy @Inject constructor() {
                     primitiveType = PrimitiveType.EVENT,
                     preEventProfile = profile,
                     minutesBeforeAnchor = minutesBefore,
-                    reminderLabel = reminderLabel(task.title, profile, minutesBefore, anchor),
+                    reminderLabel = reminderLabel(task.title, profile, scheduled, anchor),
                     schedulerMode = SchedulerMode.RULE_BASED,
                 )
             }
@@ -112,97 +115,127 @@ class PreEventSchedulerPolicy @Inject constructor() {
     }
 
     private fun applyQuietHoursPolicy(scheduled: Instant, minutesBefore: Long, anchor: Instant): Instant {
-        val zoned = scheduled.atZone(IST_ZONE_ID)
-        val localTime = zoned.toLocalTime()
-        val inQuietHours = localTime >= LocalTime.of(23, 0) || localTime < LocalTime.of(7, 0)
-        val shouldBypass = minutesBefore <= 30L
-        if (!inQuietHours || shouldBypass) return scheduled
-
-        val targetDate = if (localTime >= LocalTime.of(23, 0)) {
-            zoned.toLocalDate().plusDays(1)
-        } else {
-            zoned.toLocalDate()
-        }
-        val adjusted = ZonedDateTime.of(targetDate, LocalTime.of(7, 30), IST_ZONE_ID).toInstant()
-        return if (adjusted.isBefore(anchor)) adjusted else scheduled
+        // The last half hour before an event matters more than sleep.
+        if (minutesBefore <= 30L || !scheduled.isInQuietHours()) return scheduled
+        val morning = scheduled.nextMorningSlot()
+        return if (morning.isBefore(anchor)) morning else scheduled
     }
 
-    private fun reminderLabel(
-        title: String,
-        profile: PreEventProfile,
-        minutesBefore: Long,
-        anchor: Instant,
-    ): String {
-        val timeLabel = TIME_FORMATTER.format(anchor.atZone(IST_ZONE_ID))
-        return when (profile) {
-            PreEventProfile.MEETING -> when (minutesBefore) {
-                24 * 60L -> "Tomorrow: $title at $timeLabel IST"
-                2 * 60L -> "$title in 2 hours — at $timeLabel IST"
-                30L -> "$title in 30 minutes"
-                else -> "$title starting now"
+    /** Built from the real gap between the reminder and the event, so it can never misstate it. */
+    private fun reminderLabel(title: String, profile: PreEventProfile, scheduled: Instant, anchor: Instant): String {
+        val minutes = Duration.between(scheduled, anchor).toMinutes().coerceAtLeast(0)
+        val time = TIME_FORMATTER.format(anchor.atZone(IST_ZONE_ID))
+        val lead = leadPhrase(scheduled, anchor, minutes, time)
+        val subject = if (profile == PreEventProfile.CALL && !title.trim().startsWith("call", ignoreCase = true)) {
+            "Call $title"
+        } else {
+            title
+        }
+        val hint = when (profile) {
+            PreEventProfile.EXAM -> when {
+                minutes > 36 * 60 -> "Start review now."
+                minutes > 12 * 60 -> "Final review."
+                minutes in 31..90 -> "Leave now if needed."
+                else -> null
             }
-            PreEventProfile.EXAM -> when (minutesBefore) {
-                2 * 24 * 60L -> "$title — 2 days. Start review now."
-                24 * 60L -> "$title tomorrow at $timeLabel. Final review."
-                3 * 60L -> "$title in 3 hours."
-                60L -> "$title in 1 hour. Leave now if needed."
-                else -> "$title starting in 15 minutes."
+            PreEventProfile.APPOINTMENT -> when {
+                minutes in 91..240 -> "Confirm if needed."
+                minutes in 16..90 -> "Leave time to travel."
+                else -> null
             }
-            PreEventProfile.APPOINTMENT -> when (minutesBefore) {
-                24 * 60L -> "$title tomorrow at $timeLabel"
-                2 * 60L -> "$title in 2 hours. Confirm if needed."
-                else -> "$title in 30 minutes. Leave time to travel."
+            PreEventProfile.TRAVEL -> when {
+                minutes > 12 * 60 -> "Check documents."
+                minutes in 121..12 * 60 -> "Finish packing."
+                minutes in 31..120 -> "Start heading out."
+                else -> null
             }
-            PreEventProfile.TRAVEL -> when (minutesBefore) {
-                24 * 60L -> "$title tomorrow. Check documents."
-                3 * 60L -> "$title in 3 hours. Finish packing."
-                90L -> "$title in 90 minutes. Start heading out."
-                else -> "$title in 30 minutes."
+            PreEventProfile.DEADLINE_EVENT -> when {
+                minutes > 36 * 60 -> "Begin now."
+                minutes in 31..240 -> "Final window."
+                else -> null
             }
-            PreEventProfile.CALL -> when (minutesBefore) {
-                60L -> "Call $title at $timeLabel"
-                10L -> "Call $title in 10 minutes"
-                else -> "Call $title now"
-            }
-            PreEventProfile.DEADLINE_EVENT -> when (minutesBefore) {
-                3 * 24 * 60L -> "$title closes in 3 days. Begin now."
-                24 * 60L -> "$title closes tomorrow at $timeLabel."
-                3 * 60L -> "$title in 3 hours. Final window."
-                else -> "$title closing in 30 minutes."
-            }
+            PreEventProfile.MEETING, PreEventProfile.CALL -> null
+        }
+        val verb = if (profile == PreEventProfile.DEADLINE_EVENT) " closes" else ""
+        return listOfNotNull("$subject$verb $lead", hint).joinToString(separator = ". ")
+    }
+
+    private fun leadPhrase(scheduled: Instant, anchor: Instant, minutes: Long, time: String): String {
+        val days = ChronoUnit.DAYS.between(
+            scheduled.atZone(IST_ZONE_ID).toLocalDate(),
+            anchor.atZone(IST_ZONE_ID).toLocalDate(),
+        )
+        return when {
+            minutes < 2 -> "now"
+            minutes < 60 -> "in $minutes minutes"
+            days >= 2 -> "in $days days, at $time"
+            days == 1L && minutes >= 6 * 60 -> "tomorrow at $time"
+            minutes % 60 == 0L -> "in ${minutes / 60} ${if (minutes == 60L) "hour" else "hours"}, at $time"
+            else -> "in ${minutes / 60}h ${minutes % 60}m, at $time"
         }
     }
 }
 
+/**
+ * Deterministic ladder of reminders counted back from the deadline. The rungs depend on how far off
+ * the deadline is; every ladder ends with the last moment the work can sensibly begin (from the
+ * effort estimate) and a final hour. Rungs that have already gone by are dropped, never fired late.
+ */
 class RuleBasedSchedulerPolicy @Inject constructor() : SchedulerPolicy {
     override val mode: SchedulerMode = SchedulerMode.RULE_BASED
 
     override suspend fun schedule(task: Task, context: SchedulingContext): List<ReminderEvent> {
         val now = context.now
-        val hoursRemaining = max(1, Duration.between(now, task.deadline).toHours().toInt())
-        val baseOffsets = when {
-            hoursRemaining <= 24 -> listOf(1, 4, 8, 12)
-            hoursRemaining <= 72 -> listOf(6, 18, 36)
-            hoursRemaining <= 24 * 5 -> listOf(12, 48, 96)
-            else -> listOf(24, 72, 144)
-        }
+        val remaining = Duration.between(now, task.deadline)
+        if (remaining.isZero || remaining.isNegative) return emptyList()
 
-        return baseOffsets.mapIndexed { index, offsetHours ->
+        val hoursRemaining = remaining.toHours()
+        val ladder = when {
+            hoursRemaining <= 24 -> listOf(12, 8, 4)
+            hoursRemaining <= 72 -> listOf(36, 18, 6)
+            hoursRemaining <= 24 * 5 -> listOf(96, 48, 12)
+            else -> listOf(144, 72, 24)
+        }.map { Duration.ofHours(it.toLong()) }
+
+        val times = (ladder + latestSensibleStart(task.estimatedEffortMinutes) + Duration.ofHours(1))
+            .sortedDescending()
+            .spacedBy(MIN_SPACING)
+            .map { task.deadline.minus(it) }
+            .filter { it.isAfter(now.plus(MIN_LEAD)) }
+            .map { avoidQuietHours(it, task.deadline, now) }
+            .ifEmpty { imminentTimes(task.deadline, now, remaining) }
+            .distinct()
+            .sorted()
+
+        return times.mapIndexed { index, time ->
             ReminderEvent(
                 taskId = task.id,
-                scheduledTime = task.deadline.minus(Duration.ofHours(offsetHours.toLong())).coerceAtLeast(now.plusSeconds(30)),
+                scheduledTime = time,
                 sequenceNumber = index + 1,
                 alarmManagerId = stableAlarmId(task.id, index),
                 primitiveType = PrimitiveType.TASK,
                 preEventProfile = null,
-                minutesBeforeAnchor = Duration.between(
-                    task.deadline.minus(Duration.ofHours(offsetHours.toLong())).coerceAtLeast(now.plusSeconds(30)),
-                    task.deadline,
-                ).toMinutes(),
+                minutesBeforeAnchor = Duration.between(time, task.deadline).toMinutes(),
                 schedulerMode = mode,
             )
-        }.distinctBy { it.scheduledTime }
-            .sortedBy { it.scheduledTime }
+        }
+    }
+
+    /** Due within the hour or so: once halfway, once shortly before. */
+    private fun imminentTimes(deadline: Instant, now: Instant, remaining: Duration): List<Instant> {
+        val halfway = now.plus(remaining.dividedBy(2))
+        val shortlyBefore = deadline.minus(Duration.ofMinutes(10))
+        return listOf(halfway, shortlyBefore).filter { it.isAfter(now.plusSeconds(60)) }.ifEmpty { listOf(halfway) }
+    }
+
+    private fun List<Duration>.spacedBy(minimum: Duration): List<Duration> =
+        fold(emptyList()) { kept, next ->
+            if (kept.isEmpty() || kept.last().minus(next) >= minimum) kept + next else kept
+        }
+
+    private companion object {
+        val MIN_LEAD: Duration = Duration.ofMinutes(5)
+        val MIN_SPACING: Duration = Duration.ofMinutes(30)
     }
 }
 
@@ -211,71 +244,63 @@ class AdaptiveSchedulerPolicy @Inject constructor() : SchedulerPolicy {
 
     override suspend fun schedule(task: Task, context: SchedulingContext): List<ReminderEvent> {
         val ruleBased = RuleBasedSchedulerPolicy().schedule(task, context)
+        if (ruleBased.isEmpty()) return emptyList()
+
         val snoozeRate = context.profile.categorySnoozeRates[task.category] ?: context.profile.snoozeRate
-        val shiftHours = if (snoozeRate > 0.5f) -1 else 1
-        val minValidTime = context.now.plusSeconds(30)
-        val maxSafeTime = task.deadline.minus(Duration.ofMinutes(15)).takeIf { it.isAfter(minValidTime) } ?: task.deadline
+        // Someone who tends to snooze this category gets nudged earlier; someone who doesn't, later.
+        val shift = Duration.ofHours(if (snoozeRate > 0.5f) -1 else 1)
+        val earliest = context.now.plusSeconds(30)
+        val latest = task.deadline.minus(Duration.ofMinutes(15)).takeIf { it.isAfter(earliest) }
 
-        val reminders = ruleBased.map { reminder ->
-            val shifted = if (shiftHours > 0) {
-                minOf(reminder.scheduledTime.plus(Duration.ofHours(shiftHours.toLong())), maxSafeTime)
-            } else {
-                reminder.scheduledTime.plus(Duration.ofHours(shiftHours.toLong()))
-            }
-            val aligned = alignToProductiveWindow(shifted, context.profile)
-            val finalTime = aligned.coerceAtLeast(minValidTime)
-            reminder.copy(
-                scheduledTime = finalTime,
-                minutesBeforeAnchor = Duration.between(finalTime, task.deadline).toMinutes(),
-                schedulerMode = mode,
-            )
-        }.filter { it.scheduledTime.isBefore(task.deadline) || it.scheduledTime == task.deadline }
-            .distinctBy { it.scheduledTime }
-            .sortedBy { it.scheduledTime }
+        val adapted = if (latest == null) {
+            emptyList()
+        } else {
+            ruleBased
+                .map { minOf(it.scheduledTime.plus(shift), latest) }
+                .map { alignToProductiveWindow(it, context.profile, earliest, latest) }
+                .filter { it.isAfter(earliest) }
+        }
 
-        val finalReminders = if (reminders.isEmpty() && task.deadline.isAfter(minValidTime)) {
-            val fallbackTime = minOf(task.deadline.minus(Duration.ofMinutes(15)), task.deadline)
-                .coerceAtLeast(minValidTime)
-            listOf(
+        // Shifting can move every rung into the past when the deadline is close; the unshifted
+        // schedule is then the better answer than none.
+        return adapted.ifEmpty { ruleBased.map { it.scheduledTime } }
+            .distinct()
+            .sorted()
+            .mapIndexed { index, time ->
                 ReminderEvent(
                     taskId = task.id,
-                    scheduledTime = fallbackTime,
-                    sequenceNumber = 1,
-                    alarmManagerId = stableAlarmId(task.id, 0),
-                    primitiveType = task.primitiveType,
-                    preEventProfile = task.preEventProfile,
-                    minutesBeforeAnchor = Duration.between(fallbackTime, task.deadline).toMinutes(),
+                    scheduledTime = time,
+                    sequenceNumber = index + 1,
+                    alarmManagerId = stableAlarmId(task.id, index),
+                    primitiveType = PrimitiveType.TASK,
+                    minutesBeforeAnchor = Duration.between(time, task.deadline).toMinutes(),
                     schedulerMode = mode,
-                ),
-            )
-        } else {
-            reminders
-        }
-
-        return finalReminders.mapIndexed { index, reminder ->
-            reminder.copy(
-                sequenceNumber = index + 1,
-                alarmManagerId = stableAlarmId(task.id, index),
-            )
-        }
+                )
+            }
     }
 
-    private fun alignToProductiveWindow(time: Instant, profile: BehaviorProfile): Instant {
+    /** Moves [time] to the nearest edge of the productive window that lies in [earliest]..[latest]. */
+    private fun alignToProductiveWindow(
+        time: Instant,
+        profile: BehaviorProfile,
+        earliest: Instant,
+        latest: Instant,
+    ): Instant {
         val zoned = time.atZone(IST_ZONE_ID)
         val start = profile.productiveStartHour
         val end = profile.productiveEndHour
-        val currentHour = zoned.hour
+        val inWindow = if (start <= end) zoned.hour in start..end else zoned.hour >= start || zoned.hour <= end
+        if (inWindow) return time
 
-        val adjustedHour = when {
-            start <= end -> currentHour.coerceIn(start, end)
-            currentHour >= start || currentHour <= end -> currentHour
-            else -> {
-                val distToStart = (start - currentHour + 24) % 24
-                val distToEnd = (currentHour - end + 24) % 24
-                if (distToStart <= distToEnd) start else end
-            }
-        }
-        return zoned.withHour(adjustedHour).toInstant()
+        val nextStart = zoned.truncatedTo(ChronoUnit.HOURS).withHour(start)
+            .let { if (it.toInstant().isBefore(time)) it.plusDays(1) else it }.toInstant()
+        val previousEnd = zoned.truncatedTo(ChronoUnit.HOURS).withHour(end)
+            .let { if (it.toInstant().isAfter(time)) it.minusDays(1) else it }.toInstant()
+
+        return listOf(nextStart, previousEnd)
+            .filter { it.isAfter(earliest) && !it.isAfter(latest) }
+            .minByOrNull { Duration.between(time, it).abs() }
+            ?: time
     }
 }
 
@@ -327,32 +352,7 @@ class SchedulerOrchestrator @Inject constructor(
             settings.rlSchedulingEnabled -> {
                 val recommendation = rlTrainer.recommend(task, context)
                 if (recommendation != null) {
-                    val minValidTime = context.now.plusSeconds(30)
-                    val primaryTime = context.now
-                        .plus(Duration.ofHours(recommendation.nextReminderDelayHours.toLong()))
-                        .coerceAtLeast(minValidTime)
-
-                    val candidateTimes = mutableListOf<Instant>()
-                    if (primaryTime.isBefore(task.deadline)) {
-                        candidateTimes.add(primaryTime)
-                    }
-
-                    val safety15 = task.deadline.minus(Duration.ofMinutes(15))
-                    if (safety15.isAfter(minValidTime)) {
-                        candidateTimes.add(safety15)
-                    }
-
-                    val safety5 = task.deadline.minus(Duration.ofMinutes(5))
-                    if (safety5.isAfter(minValidTime)) {
-                        candidateTimes.add(safety5)
-                    }
-
-                    val finalTimes = if (candidateTimes.isEmpty() && task.deadline.isAfter(minValidTime)) {
-                        listOf(task.deadline.minus(Duration.ofMinutes(1)).coerceAtLeast(minValidTime))
-                    } else {
-                        candidateTimes.distinct().filter { it.isBefore(task.deadline) }.sorted()
-                    }
-
+                    val finalTimes = rlTimes(task, context, recommendation.nextReminderDelayHours)
                     val reminders = finalTimes.mapIndexed { index, time ->
                         ReminderEvent(
                             taskId = task.id,
@@ -376,12 +376,45 @@ class SchedulerOrchestrator @Inject constructor(
         }
     }
 
+    /**
+     * The policy only learns when to nudge *next*, so its pick leads and a fixed safety ladder
+     * follows: the last sensible start for this much work, then 15 and 5 minutes before. If that
+     * leaves more than three silent days in between, the rule-based rungs fill the gap.
+     */
+    private suspend fun rlTimes(task: Task, context: SchedulingContext, delayHours: Int): List<Instant> {
+        val minValidTime = context.now.plusSeconds(30)
+        val primary = avoidQuietHours(
+            context.now.plus(Duration.ofHours(delayHours.toLong())),
+            task.deadline,
+            context.now,
+        )
+        val lastStart = avoidQuietHours(
+            task.deadline.minus(latestSensibleStart(task.estimatedEffortMinutes)),
+            task.deadline,
+            context.now,
+        )
+        val fill = if (Duration.between(primary, lastStart) > Duration.ofHours(72)) {
+            ruleBased.schedule(task, context).map { it.scheduledTime }.filter { it.isAfter(primary) && it.isBefore(lastStart) }
+        } else {
+            emptyList()
+        }
+        val candidates = listOf(primary, lastStart) + fill +
+            task.deadline.minus(Duration.ofMinutes(15)) +
+            task.deadline.minus(Duration.ofMinutes(5))
+
+        return candidates
+            .filter { it.isAfter(minValidTime) && it.isBefore(task.deadline) }
+            .distinct()
+            .sorted()
+            .ifEmpty { ruleBased.schedule(task, context).map { it.scheduledTime } }
+    }
+
     private suspend fun scheduleAdaptiveOrRule(
         task: Task,
         context: SchedulingContext,
         adaptiveEnabled: Boolean,
     ): Pair<SchedulerMode, List<ReminderEvent>> {
-        return if (adaptiveEnabled && context.profile.totalInteractions >= 12) {
+        return if (adaptiveEnabled && context.profile.totalInteractions >= ADAPTIVE_MIN_INTERACTIONS) {
             SchedulerMode.ADAPTIVE to adaptive.schedule(task, context)
         } else {
             SchedulerMode.RULE_BASED to ruleBased.schedule(task, context)
@@ -395,8 +428,82 @@ class SchedulerOrchestrator @Inject constructor(
             alarmRegistrar.register(reminders)
         }
     }
+
+    /** Adds a reminder at [until] while keeping every reminder already planned after it. */
+    suspend fun snooze(task: Task, until: Instant) {
+        val stillAhead = taskRepository.observeReminders(task.id).first()
+            .filter { it.status == ReminderStatus.SCHEDULED && it.scheduledTime.isAfter(until) }
+        persistRenumbered(task, listOf(followUp(task, until)) + stillAhead)
+    }
+
+    /**
+     * Acknowledging the last planned reminder would otherwise end the conversation about an open
+     * task. Does nothing if another reminder is already on its way.
+     */
+    suspend fun ensureFollowUp(task: Task, delay: Duration, now: Instant = Instant.now()) {
+        val hasNext = taskRepository.observeReminders(task.id).first()
+            .any { it.status == ReminderStatus.SCHEDULED && it.scheduledTime.isAfter(now) }
+        if (hasNext) return
+        persistRenumbered(task, listOf(followUp(task, clampSnooze(task, now, delay))))
+    }
+
+    /** Moves the task (and its event start, by the same amount) and rebuilds its reminders. */
+    suspend fun reschedule(
+        task: Task,
+        newDeadline: Instant,
+        profile: BehaviorProfile,
+        history: List<InteractionEvent>,
+        now: Instant = Instant.now(),
+    ): Task {
+        val delta = Duration.between(task.deadline, newDeadline)
+        val updated = task.copy(
+            deadline = newDeadline,
+            eventStartTime = task.eventStartTime?.plus(delta),
+            updatedAt = now,
+            status = TaskStatus.PENDING,
+            urgencyScore = UrgencyCalculator.urgencyScore(newDeadline, now, task.estimatedEffortMinutes),
+        )
+        taskRepository.upsertTask(updated)
+        val (_, reminders) = schedule(updated, SchedulingContext(profile, history, now))
+        persistSchedule(updated.id, reminders)
+        return updated
+    }
+
+    private fun followUp(task: Task, at: Instant) = ReminderEvent(
+        taskId = task.id,
+        scheduledTime = at,
+        sequenceNumber = 0,
+        alarmManagerId = 0,
+        primitiveType = task.primitiveType,
+        preEventProfile = task.preEventProfile,
+        minutesBeforeAnchor = Duration.between(at, task.eventStartTime ?: task.deadline).toMinutes().takeIf { it >= 0 },
+    )
+
+    private suspend fun persistRenumbered(task: Task, reminders: List<ReminderEvent>) = persistSchedule(
+        task.id,
+        reminders.sortedBy { it.scheduledTime }.mapIndexed { index, reminder ->
+            reminder.copy(sequenceNumber = index + 1, alarmManagerId = stableAlarmId(task.id, index))
+        },
+    )
+}
+
+/** Below this many recorded interactions the behavior profile is noise, not signal. */
+const val ADAPTIVE_MIN_INTERACTIONS = 12
+
+/** Same time of day as before, on the first later day that is still at least an hour away. */
+fun defaultRescheduleDeadline(task: Task, now: Instant): Instant {
+    val earliest = now.plus(Duration.ofHours(1))
+    val daysBehind = Duration.between(task.deadline, earliest).toDays().coerceAtLeast(0)
+    val candidate = task.deadline.plus(Duration.ofDays(daysBehind + 1))
+    return if (candidate.isAfter(earliest)) candidate else candidate.plus(Duration.ofDays(1))
+}
+
+/** Snoozing past the deadline would defeat the reminder, so it stops five minutes short of it. */
+fun clampSnooze(task: Task, now: Instant, wanted: Duration): Instant {
+    val anchor = task.eventStartTime ?: task.deadline
+    val lastUseful = anchor.minus(Duration.ofMinutes(5))
+    val target = now.plus(wanted)
+    return if (target.isAfter(lastUseful) && lastUseful.isAfter(now.plusSeconds(60))) lastUseful else target
 }
 
 internal fun stableAlarmId(taskId: String, index: Int): Int = (taskId.hashCode() * 31) + index
-
-private fun Instant.coerceAtLeast(minimum: Instant): Instant = if (this.isBefore(minimum)) minimum else this

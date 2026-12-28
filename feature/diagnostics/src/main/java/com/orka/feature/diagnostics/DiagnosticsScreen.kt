@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
@@ -49,6 +50,11 @@ fun DiagnosticsRoute(
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val capabilities = snapshot.capabilities
 
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refresh()
+        onPauseOrDispose { }
+    }
+
     OrkaSurface {
         OrkaScreenContainer(
             modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -69,7 +75,7 @@ fun DiagnosticsRoute(
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
-                "Last fired reminder: ${snapshot.lastFiredReminder?.scheduledTime?.let(TimeFormatter::formatInstant) ?: "None"}",
+                "Last fired reminder: ${snapshot.lastFiredReminder?.let { it.actualFireTime ?: it.scheduledTime }?.let(TimeFormatter::formatInstant) ?: "None"}",
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text("Scheduler mode: ${snapshot.activeSchedulerMode.displayName()}", style = MaterialTheme.typography.bodyLarge)

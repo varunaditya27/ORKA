@@ -19,12 +19,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -162,7 +164,7 @@ fun OrkaTaskCard(
     task: Task,
     modifier: Modifier = Modifier,
     now: Instant = Instant.now(),
-    onClick: () -> Unit = {},
+    onClick: () -> Unit,
 ) {
     // A completed/dismissed task's deadline is often in the past by the time it's viewed in
     // Archive — comparing it against "now" would mislabel an on-time completion from weeks ago
@@ -264,7 +266,11 @@ fun AlarmBackground(
     Box(
         modifier = modifier
             .fillMaxSize()
+            // The gradient's top stop is translucent, so it needs something dark of its own beneath.
+            .background(OrkaDarkBackground)
             .background(brush),
-        content = content,
-    )
+    ) {
+        // A plain Box, unlike Surface, sets no content color, and Text then defaults to black.
+        CompositionLocalProvider(LocalContentColor provides OrkaTextPrimary) { content() }
+    }
 }

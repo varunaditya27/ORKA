@@ -1,8 +1,5 @@
 package com.orka.feature.capture
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -39,12 +36,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
+import com.orka.core.common.UrgencyCalculator
 import com.orka.core.common.displayName
 import com.orka.core.designsystem.OrkaActionButton
 import com.orka.core.designsystem.OrkaAmber
 import com.orka.core.designsystem.OrkaScreenContainer
 import com.orka.core.designsystem.OrkaScreenHeader
 import com.orka.core.designsystem.OrkaSurface
+import com.orka.core.designsystem.launchOrkaDateTimePicker
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.BehaviorProfileRepository
 import com.orka.core.model.ClarificationReason
@@ -63,7 +62,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -71,6 +69,8 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -98,6 +98,7 @@ data class CaptureUiState(
     val infoMessage: String? = null,
     val createdTaskId: String? = null,
     val smartClarificationInstant: Instant? = null,
+    val userCorrectedFields: Set<String> = emptySet(),
 )
 
 @HiltViewModel
@@ -113,6 +114,13 @@ class CaptureViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(CaptureUiState(input = savedStateHandle[KEY_INPUT] ?: ""))
     val uiState = _uiState.asStateFlow()
 
+    private var analyseJob: Job? = null
+
+    /** Navigation to the new task has happened; without this it would repeat on every return here. */
+    fun onCreatedTaskOpened() {
+        _uiState.value = _uiState.value.copy(createdTaskId = null)
+    }
+
     fun updateInput(rawInput: String) {
         // Bounds what actually reaches the Gemma prompt — a pasted email/document rather than a
         // typed task description would otherwise go in unbounded, degrading a small on-device
@@ -120,8 +128,11 @@ class CaptureViewModel @Inject constructor(
         // 500 chars is generous for a task description while still rejecting accidental pastes.
         val input = rawInput.take(MAX_INPUT_LENGTH)
         savedStateHandle[KEY_INPUT] = input
+        // A result for text that has since changed must not land on top of the new text.
+        analyseJob?.cancel()
         _uiState.value = _uiState.value.copy(
             input = input,
+            isAnalyzing = false,
             draft = null,
             linkedDrafts = emptyList(),
             reminderPreviews = emptyList(),
@@ -132,6 +143,7 @@ class CaptureViewModel @Inject constructor(
             infoMessage = null,
             createdTaskId = null,
             smartClarificationInstant = null,
+            userCorrectedFields = emptySet(),
         )
     }
 
@@ -145,14 +157,26 @@ class CaptureViewModel @Inject constructor(
             )
             return
         }
-        viewModelScope.launch {
+        analyseJob?.cancel()
+        analyseJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 isAnalyzing = true,
                 warningMessage = null,
                 errorMessage = null,
                 infoMessage = null,
             )
-            val result = parser.parse(input, com.orka.core.model.ParserContext())
+            val result = try {
+                parser.parse(input, com.orka.core.model.ParserContext())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _uiState.value = _uiState.value.copy(
+                    isAnalyzing = false,
+                    errorMessage = "Couldn't read that. Try rephrasing it, for example \"Submit report by Friday 5pm\".",
+                )
+                return@launch
+            }
             val previews = buildReminderPreviews(result.linkedDrafts)
             _uiState.value = _uiState.value.copy(
                 isAnalyzing = false,
@@ -165,6 +189,7 @@ class CaptureViewModel @Inject constructor(
                 errorMessage = null,
                 infoMessage = null,
                 smartClarificationInstant = null,
+                userCorrectedFields = emptySet(),
             )
 
             // Never block showing the clarification sheet on this — the static quick-picks
@@ -176,8 +201,13 @@ class CaptureViewModel @Inject constructor(
                 (reason == ClarificationReason.NO_DEADLINE_DETECTED || reason == ClarificationReason.VAGUE_TEMPORAL_EXPRESSION)
             ) {
                 launch {
-                    val suggestion = runCatching { taskClarificationAdvisor.suggestDeadline(draft) }.getOrNull()
-                        ?: return@launch
+                    val suggestion = try {
+                        taskClarificationAdvisor.suggestDeadline(draft)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@launch
                     val current = _uiState.value
                     // Only apply if the user is still looking at this same clarification —
                     // they may have already typed something new or resolved it another way.
@@ -238,6 +268,7 @@ class CaptureViewModel @Inject constructor(
                     clarificationNeeded = false,
                     clarificationReason = null,
                     lowConfidenceFields = draft.lowConfidenceFields - "deadline",
+                    urgencyScore = UrgencyCalculator.urgencyScore(resolvedInstant, Instant.now(), draft.estimatedEffortMinutes),
                 )
             }
 
@@ -251,6 +282,7 @@ class CaptureViewModel @Inject constructor(
                 errorMessage = null,
                 selectedDraftIndex = current.selectedDraftIndex.coerceIn(0, updated.lastIndex),
                 smartClarificationInstant = null,
+                userCorrectedFields = current.userCorrectedFields + "deadline",
             )
         }
     }
@@ -274,6 +306,16 @@ class CaptureViewModel @Inject constructor(
                 warningMessage = null,
                 infoMessage = null,
                 errorMessage = validation.errors.firstOrNull() ?: "Review the task details.",
+            )
+            return
+        }
+
+        val now = Instant.now()
+        if (drafts.any { it.deadline?.isAfter(now) == false }) {
+            _uiState.value = _uiState.value.copy(
+                warningMessage = null,
+                infoMessage = null,
+                errorMessage = "That time has passed while this was open. Re-enter the task with a new time.",
             )
             return
         }
@@ -306,26 +348,31 @@ class CaptureViewModel @Inject constructor(
                     category = draft.category,
                     estimatedEffortMinutes = draft.estimatedEffortMinutes,
                     urgencyScore = draft.urgencyScore,
-                    createdAt = Instant.now(),
-                    updatedAt = Instant.now(),
-                    userCorrectedFields = draft.lowConfidenceFields,
+                    createdAt = now,
+                    updatedAt = now,
+                    userCorrectedFields = currentState.userCorrectedFields,
                 )
                 val savedTask = taskRepository.upsertTask(task)
                 createdTasks += savedTask
 
-                val (mode, reminders) = schedulerOrchestrator.schedule(
-                    task = savedTask,
-                    context = SchedulingContext(
-                        profile = profile,
-                        interactionHistory = emptyList(),
-                    ),
-                )
-                schedulerMode = mode
-                val filteredReminders = reminders.filterNot {
-                    reminderPreviewKey(index, it) in currentState.dismissedReminderKeys
+                // Save exactly what was previewed. Rebuilding the schedule here would shift every
+                // "from now" reminder by the seconds spent reading the preview, so the ones the
+                // user removed would no longer be recognized and would quietly come back.
+                val previewed = currentState.reminderPreviews.getOrNull(index).orEmpty()
+                val kept = previewed.filterNot { reminderPreviewKey(index, it) in currentState.dismissedReminderKeys }
+                val stillAhead = kept.filter { it.scheduledTime.isAfter(now) }
+                val reminders = if (stillAhead.isEmpty() && (previewed.isEmpty() || kept.isNotEmpty())) {
+                    // The preview went stale while the screen sat open (or never existed).
+                    schedulerOrchestrator.schedule(
+                        task = savedTask,
+                        context = SchedulingContext(profile = profile, interactionHistory = emptyList(), now = now),
+                    ).second
+                } else {
+                    stillAhead.map { it.copy(taskId = savedTask.id) }
                 }
-                removedReminderCount += reminders.size - filteredReminders.size
-                schedulerOrchestrator.persistSchedule(savedTask.id, filteredReminders)
+                reminders.firstOrNull()?.let { schedulerMode = it.schedulerMode }
+                removedReminderCount += previewed.size - kept.size
+                schedulerOrchestrator.persistSchedule(savedTask.id, reminders)
             }
 
             savedStateHandle[KEY_INPUT] = ""
@@ -345,6 +392,8 @@ class CaptureViewModel @Inject constructor(
         val profile = behaviorProfileRepository.getProfile()
         val now = Instant.now()
         return drafts.map { draft ->
+            // A draft that still needs clarification may carry a time that has passed.
+            if (draft.clarificationNeeded) return@map emptyList()
             val previewTask = draft.toTask(now) ?: return@map emptyList()
             runCatching {
                 schedulerOrchestrator.schedule(
@@ -386,7 +435,6 @@ private fun TaskDraft.toTask(now: Instant): Task? {
         urgencyScore = urgencyScore,
         createdAt = now,
         updatedAt = now,
-        userCorrectedFields = lowConfidenceFields,
     )
 }
 
@@ -447,39 +495,11 @@ private fun clarificationQuestion(reason: ClarificationReason, draft: TaskDraft)
             "When exactly? ‘$token’ isn't specific enough to schedule."
         }
         ClarificationReason.AMBIGUOUS_DAY_REFERENCE -> "Which date did you mean?"
-        ClarificationReason.MORNING_PASSED -> "Morning has already passed — what should ORKA schedule instead?"
+        ClarificationReason.MORNING_PASSED ->
+            "The ${draft.temporalExpressionRaw ?: "morning"} has already passed. What should ORKA schedule instead?"
         ClarificationReason.AMBIGUOUS_AM_PM -> "Is that time AM or PM?"
         ClarificationReason.DATE_IN_PAST -> "That time has already passed — should ORKA move it to tomorrow?"
     }
-}
-
-private fun launchDateTimePicker(
-    context: Context,
-    initial: ZonedDateTime,
-    onSelected: (Instant) -> Unit,
-) {
-    DatePickerDialog(
-        context,
-        { _, year, monthOfYear, dayOfMonth ->
-            TimePickerDialog(
-                context,
-                { _, hourOfDay, minute ->
-                    val resolved = ZonedDateTime.of(
-                        LocalDate.of(year, monthOfYear + 1, dayOfMonth),
-                        LocalTime.of(hourOfDay, minute),
-                        IST_ZONE,
-                    )
-                    onSelected(resolved.toInstant())
-                },
-                initial.hour,
-                initial.minute,
-                false,
-            ).show()
-        },
-        initial.year,
-        initial.monthValue - 1,
-        initial.dayOfMonth,
-    ).show()
 }
 
 @Composable
@@ -524,20 +544,14 @@ private fun ClarificationSheet(
     val context = LocalContext.current
     val nowIst = ZonedDateTime.now(IST_ZONE)
     val fallbackReference = draft.deadline?.atZone(IST_ZONE) ?: nowIst.with(LocalTime.of(9, 0))
-    val mandatoryClarification = reason in setOf(
-        ClarificationReason.NO_DEADLINE_DETECTED,
-        ClarificationReason.VAGUE_TEMPORAL_EXPRESSION,
-        ClarificationReason.AMBIGUOUS_AM_PM,
-    )
 
-    ModalBottomSheet(
-        onDismissRequest = {
-            if (!mandatoryClarification) onCancel()
-        },
-    ) {
+    // Always dismissable, back to editing the text: swiping hides the sheet whatever the callback
+    // does, so ignoring it left an invisible sheet that swallowed every touch.
+    ModalBottomSheet(onDismissRequest = onCancel) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -560,11 +574,15 @@ private fun ClarificationSheet(
                         }
                     }
 
-                    ClarificationChoiceCard(
-                        title = "Today · 6:00 PM",
-                        subtitle = "Quick schedule",
-                    ) {
-                        onApply(toFutureOrTomorrow(nowIst.with(LocalTime.of(18, 0)), nowIst).toInstant())
+                    // Left out once 6 PM has gone, rather than meaning tomorrow while saying today.
+                    val thisEvening = nowIst.with(LocalTime.of(18, 0))
+                    if (thisEvening.isAfter(nowIst.plusMinutes(10))) {
+                        ClarificationChoiceCard(
+                            title = "Today · 6:00 PM",
+                            subtitle = "Quick schedule",
+                        ) {
+                            onApply(thisEvening.toInstant())
+                        }
                     }
 
                     ClarificationChoiceCard(
@@ -590,7 +608,7 @@ private fun ClarificationSheet(
                         text = "Pick date & time",
                         emphasis = ActionEmphasis.PRIMARY,
                     ) {
-                        launchDateTimePicker(
+                        launchOrkaDateTimePicker(
                             context = context,
                             initial = fallbackReference,
                             onSelected = onApply,
@@ -599,12 +617,12 @@ private fun ClarificationSheet(
                 }
 
                 ClarificationReason.MORNING_PASSED -> {
+                    val afternoon = toFutureOrTomorrow(nowIst.with(LocalTime.of(14, 0)), nowIst)
                     ClarificationChoiceCard(
-                        title = "This afternoon",
-                        subtitle = toFutureOrTomorrow(nowIst.with(LocalTime.of(14, 0)), nowIst)
-                            .format(PREVIEW_TIME_FORMATTER),
+                        title = if (afternoon.toLocalDate() == nowIst.toLocalDate()) "This afternoon" else "Tomorrow afternoon",
+                        subtitle = afternoon.format(PREVIEW_TIME_FORMATTER),
                     ) {
-                        onApply(toFutureOrTomorrow(nowIst.with(LocalTime.of(14, 0)), nowIst).toInstant())
+                        onApply(afternoon.toInstant())
                     }
 
                     ClarificationChoiceCard(
@@ -618,7 +636,7 @@ private fun ClarificationSheet(
                         text = "Pick date & time",
                         emphasis = ActionEmphasis.SECONDARY,
                     ) {
-                        launchDateTimePicker(
+                        launchOrkaDateTimePicker(
                             context = context,
                             initial = fallbackReference,
                             onSelected = onApply,
@@ -654,7 +672,7 @@ private fun ClarificationSheet(
                         text = "Pick date & time",
                         emphasis = ActionEmphasis.SECONDARY,
                     ) {
-                        launchDateTimePicker(
+                        launchOrkaDateTimePicker(
                             context = context,
                             initial = firstCandidate,
                             onSelected = onApply,
@@ -696,7 +714,7 @@ private fun ClarificationSheet(
                         text = "Pick date & time",
                         emphasis = ActionEmphasis.SECONDARY,
                     ) {
-                        launchDateTimePicker(
+                        launchOrkaDateTimePicker(
                             context = context,
                             initial = pmCandidate,
                             onSelected = onApply,
@@ -705,10 +723,10 @@ private fun ClarificationSheet(
                 }
 
                 ClarificationReason.DATE_IN_PAST -> {
-                    val tomorrow = (draft.deadline?.atZone(IST_ZONE) ?: fallbackReference)
-                        .plusDays(1)
+                    // The same time of day on the next day it is still ahead, however old the date was.
+                    val tomorrow = toFutureOrTomorrow(nowIst.with(fallbackReference.toLocalTime()), nowIst)
                     ClarificationChoiceCard(
-                        title = "Tomorrow (same time)",
+                        title = if (tomorrow.toLocalDate() == nowIst.toLocalDate()) "Today (same time)" else "Tomorrow (same time)",
                         subtitle = tomorrow.format(PREVIEW_TIME_FORMATTER),
                     ) {
                         onApply(tomorrow.toInstant())
@@ -718,7 +736,7 @@ private fun ClarificationSheet(
                         text = "Pick a different date",
                         emphasis = ActionEmphasis.SECONDARY,
                     ) {
-                        launchDateTimePicker(
+                        launchOrkaDateTimePicker(
                             context = context,
                             initial = tomorrow,
                             onSelected = onApply,
@@ -727,13 +745,11 @@ private fun ClarificationSheet(
                 }
             }
 
-            if (!mandatoryClarification) {
-                OrkaActionButton(
-                    text = "Cancel",
-                    emphasis = ActionEmphasis.TERTIARY,
-                    onClick = onCancel,
-                )
-            }
+            OrkaActionButton(
+                text = "Edit the text instead",
+                emphasis = ActionEmphasis.TERTIARY,
+                onClick = onCancel,
+            )
         }
     }
 }
@@ -747,7 +763,10 @@ fun CaptureRoute(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(state.createdTaskId) {
-        state.createdTaskId?.let(onTaskCreated)
+        state.createdTaskId?.let { taskId ->
+            viewModel.onCreatedTaskOpened()
+            onTaskCreated(taskId)
+        }
     }
 
     val primaryDraft = state.draft
@@ -843,7 +862,8 @@ fun CaptureRoute(
                 )
             }
 
-            if (selectedDraft != null) {
+            // Nothing to confirm while the sheet above is still asking for the time.
+            if (selectedDraft != null && primaryDraft?.clarificationNeeded != true) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier

@@ -40,6 +40,7 @@ ORKA uses `AlarmManager`-driven exact alarms and an action surface designed for 
 - `START_TASK`
 - `MARK_DONE`
 - `DISMISS_TASK`
+- `ACKNOWLEDGE` (another reminder always follows while the task is open)
 - context-sensitive options (reschedule/snooze/split), each elevated by the on-device model beyond its mechanical default
 - acknowledgement trail for behavior profiling
 
@@ -119,7 +120,7 @@ device) and selects it as the active model in one step.
 ## 🧪 Testing & verification
 
 ```bash
-# Full JVM test suite
+# Full JVM test suite, including end-to-end flows on the real screens (Robolectric)
 ./gradlew test
 
 # App instrumentation tests (requires connected device/emulator)

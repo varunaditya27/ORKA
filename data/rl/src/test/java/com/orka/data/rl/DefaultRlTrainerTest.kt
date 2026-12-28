@@ -61,7 +61,7 @@ class DefaultRlTrainerTest {
     }
 
     @Test
-    fun returnsRecommendationWhenProfileIsReady() = runBlocking {
+    fun hasNothingToRecommendBeforeItsFirstTrainingRun() = runBlocking {
         val trainer = DefaultRlTrainer(
             context = context,
             profileRepository = FakeBehaviorProfileRepository(
@@ -89,8 +89,8 @@ class DefaultRlTrainerTest {
             ),
         )
 
-        assertThat(recommendation).isNotNull()
-        assertThat(recommendation?.nextReminderDelayHours).isEqualTo(1)
+        // Untrained weights are all zero; this used to come back as a confident "1 hour".
+        assertThat(recommendation).isNull()
     }
 
     @Test
@@ -178,8 +178,8 @@ class DefaultRlTrainerTest {
         assertThat(summary.episodesUsed).isEqualTo(10) // 1 episode run 10 times in repeat loop
         assertThat(summary.message).contains("successfully updated")
 
-        val weightsFile = File(context.filesDir, "rl_weights.txt")
-        val tmpFile = File(context.filesDir, "rl_weights.txt.tmp")
+        val weightsFile = File(context.filesDir, "rl_weights_v2.txt")
+        val tmpFile = File(context.filesDir, "rl_weights_v2.txt.tmp")
         assertThat(weightsFile.exists()).isTrue()
         assertThat(tmpFile.exists()).isFalse()
         val lines = weightsFile.readLines()
