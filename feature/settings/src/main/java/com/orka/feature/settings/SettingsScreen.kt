@@ -1,5 +1,7 @@
 package com.orka.feature.settings
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,8 +22,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -30,20 +37,24 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.designsystem.BarSpace
+import com.orka.core.designsystem.OrkaEmber
 import com.orka.core.designsystem.OrkaFoam
 import com.orka.core.designsystem.OrkaMist
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
 import com.orka.core.designsystem.silver
+import com.orka.core.model.DiagnosticsRepository
 import com.orka.core.model.ModelAvailability
 import com.orka.core.model.ModelInstaller
 import com.orka.core.model.SettingsRepository
 import com.orka.core.model.UserSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
@@ -52,22 +63,33 @@ import kotlinx.coroutines.launch
 data class SettingsUiState(
     val settings: UserSettings = UserSettings(),
     val modelAvailability: ModelAvailability = ModelAvailability.NOT_INSTALLED,
+    // Null until it has been checked, so the screen never opens on a false warning.
+    val alarmsReady: Boolean? = null,
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val modelInstaller: ModelInstaller,
+    private val diagnosticsRepository: DiagnosticsRepository,
 ) : ViewModel() {
+    private val alarmsReady = MutableStateFlow<Boolean?>(null)
+
     val uiState = combine(
         settingsRepository.observeSettings(),
         modelInstaller.observeState(),
-    ) { settings, modelState ->
+        alarmsReady,
+    ) { settings, modelState, ready ->
         SettingsUiState(
             settings = settings,
             modelAvailability = modelState.availability,
+            alarmsReady = ready,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
+
+    fun checkAlarms() {
+        viewModelScope.launch { alarmsReady.value = diagnosticsRepository.refreshNow().capabilities.allGranted }
+    }
 
     /** One choice for the user; the scheduler still moves from adaptive to learned timing by itself. */
     fun setSmartTiming(enabled: Boolean) {
@@ -89,6 +111,10 @@ fun SettingsRoute(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(viewModel) {
+        viewModel.checkAlarms()
+        onPauseOrDispose { }
+    }
 
     OrkaSurface {
         Column(
@@ -105,12 +131,33 @@ fun SettingsRoute(
                 state.settings.adaptiveSchedulingEnabled || state.settings.rlSchedulingEnabled,
                 viewModel::setSmartTiming,
             )
-            SettingLink("Alarm check", null, onOpenDiagnostics)
+            SettingLink(
+                "Alarm check",
+                when (state.alarmsReady) {
+                    true -> "All good"
+                    false -> "Some alarms may not reach you"
+                    null -> null
+                },
+                onOpenDiagnostics,
+                explanationColor = if (state.alarmsReady == false) OrkaEmber else OrkaMist,
+            )
             if (state.modelAvailability == ModelAvailability.READY) {
                 SettingRow("Offline AI", "On")
             } else {
                 // Tapping looks for the file again, right after it has been copied to the phone.
-                SettingLink("Offline AI", "Not installed. ORKA works without it.", viewModel::retryBundledModelProvisioning, Icons.Outlined.Refresh)
+                // One turn of the arrow says it looked, even when it finds nothing new.
+                var looks by remember { mutableIntStateOf(0) }
+                val turn by animateFloatAsState(looks * 360f, tween(700), label = "look again")
+                SettingLink(
+                    "Offline AI",
+                    if (state.modelAvailability == ModelAvailability.IMPORTING) "Installing..." else "Not installed. ORKA works without it.",
+                    {
+                        looks++
+                        viewModel.retryBundledModelProvisioning()
+                    },
+                    Icons.Outlined.Refresh,
+                    iconTurn = turn,
+                )
             }
             BarSpace()
         }
@@ -152,12 +199,21 @@ private fun SettingLink(
     explanation: String?,
     onClick: () -> Unit,
     icon: ImageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+    iconTurn: Float = 0f,
+    explanationColor: Color = OrkaMist,
 ) {
-    SettingRow(label, explanation, Modifier.clickable(role = Role.Button, onClick = onClick), icon)
+    SettingRow(label, explanation, Modifier.clickable(role = Role.Button, onClick = onClick), icon, iconTurn, explanationColor)
 }
 
 @Composable
-private fun SettingRow(label: String, explanation: String?, modifier: Modifier = Modifier, icon: ImageVector? = null) {
+private fun SettingRow(
+    label: String,
+    explanation: String?,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    iconTurn: Float = 0f,
+    explanationColor: Color = OrkaMist,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -168,8 +224,8 @@ private fun SettingRow(label: String, explanation: String?, modifier: Modifier =
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.headlineSmall)
-            explanation?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = OrkaMist) }
+            explanation?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = explanationColor) }
         }
-        icon?.let { Icon(it, contentDescription = null, tint = OrkaFoam) }
+        icon?.let { Icon(it, contentDescription = null, tint = OrkaFoam, modifier = Modifier.rotate(iconTurn)) }
     }
 }

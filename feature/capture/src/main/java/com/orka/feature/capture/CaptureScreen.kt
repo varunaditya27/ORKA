@@ -12,6 +12,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,12 +53,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -87,9 +90,10 @@ import com.orka.core.designsystem.OrkaSurface
 import com.orka.core.designsystem.ReminderPoint
 import com.orka.core.designsystem.TaskFacts
 import com.orka.core.designsystem.TimeLight
+import com.orka.core.designsystem.fadingEnd
 import com.orka.core.designsystem.glass
-import com.orka.core.designsystem.launchOrkaDateTimePicker
 import com.orka.core.designsystem.litField
+import com.orka.core.designsystem.rememberDateTimePicker
 import com.orka.core.designsystem.rememberPulse
 import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
@@ -555,7 +559,7 @@ private fun ClarificationSheet(
     onApply: (Instant) -> Unit,
     onCancel: () -> Unit,
 ) {
-    val context = LocalContext.current
+    val pickTime = rememberDateTimePicker(onApply)
     val nowIst = ZonedDateTime.now(IST_ZONE)
     val fallbackReference = draft.deadline?.atZone(IST_ZONE) ?: nowIst.with(LocalTime.of(9, 0))
 
@@ -632,12 +636,8 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
-                            ) {
-                        launchOrkaDateTimePicker(
-                            context = context,
-                            initial = fallbackReference,
-                            onSelected = onApply,
-                        )
+                    ) {
+                        pickTime(fallbackReference)
                     }
                 }
 
@@ -662,12 +662,8 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
-                            ) {
-                        launchOrkaDateTimePicker(
-                            context = context,
-                            initial = fallbackReference,
-                            onSelected = onApply,
-                        )
+                    ) {
+                        pickTime(fallbackReference)
                     }
                 }
 
@@ -700,12 +696,8 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
-                            ) {
-                        launchOrkaDateTimePicker(
-                            context = context,
-                            initial = firstCandidate,
-                            onSelected = onApply,
-                        )
+                    ) {
+                        pickTime(firstCandidate)
                     }
                 }
 
@@ -744,12 +736,8 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
-                            ) {
-                        launchOrkaDateTimePicker(
-                            context = context,
-                            initial = pmCandidate,
-                            onSelected = onApply,
-                        )
+                    ) {
+                        pickTime(pmCandidate)
                     }
                 }
 
@@ -767,12 +755,8 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a different date",
                         emphasis = ActionEmphasis.SECONDARY,
-                            ) {
-                        launchOrkaDateTimePicker(
-                            context = context,
-                            initial = tomorrow,
-                            onSelected = onApply,
-                        )
+                    ) {
+                        pickTime(tomorrow)
                     }
                 }
             }
@@ -822,16 +806,16 @@ fun CaptureRoute(
     BackHandler(enabled = confirming && !state.isConfirming, onBack = viewModel::dismissDraft)
 
     OrkaSurface(modifier) {
-            AnimatedContent(
-                targetState = confirming,
-                transitionSpec = {
-                    val direction = if (targetState) 1 else -1
-                    (fadeIn(tween(260, 90)) + slideInVertically(tween(320)) { direction * it / 10 }) togetherWith fadeOut(tween(90))
-                },
-                label = "capture step",
-            ) { showConfirmation ->
-                if (showConfirmation) Confirmation(state, drafts, viewModel) else Composer(state, viewModel, onClose)
-            }
+        AnimatedContent(
+            targetState = confirming,
+            transitionSpec = {
+                val direction = if (targetState) 1 else -1
+                (fadeIn(tween(260, 90)) + slideInVertically(tween(320)) { direction * it / 10 }) togetherWith fadeOut(tween(90))
+            },
+            label = "capture step",
+        ) { showConfirmation ->
+            if (showConfirmation) Confirmation(state, drafts, viewModel) else Composer(state, viewModel, onClose)
+        }
     }
 }
 
@@ -843,12 +827,17 @@ private val EXAMPLES = listOf(
 
 @Composable
 private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel, onClose: () -> Unit) {
-    val reading = rememberPulse(0.12f, 0.9f, 2_400)
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Opening the screen is already the decision to type. Coming back to edit is not: the text is
+    // there to be read first.
+    LaunchedEffect(Unit) { if (state.input.isEmpty()) focus.requestFocus() }
+    LaunchedEffect(state.isAnalyzing) { if (state.isAnalyzing) keyboard?.hide() }
+
+    AnimatedVisibility(state.isAnalyzing, enter = fadeIn(tween(400)), exit = fadeOut(tween(200))) { ReadingLight() }
     Column(
         Modifier
             .fillMaxSize()
-            // Looking for the deadline: the light has no place to stand yet.
-            .then(if (state.isAnalyzing) Modifier.litField({ reading.value }, TimeLight.at(Duration.ofDays(2))) else Modifier)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -858,21 +847,26 @@ private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel, onClose
         IconButton(onClick = onClose, modifier = Modifier.offset(x = (-12).dp)) {
             Icon(Icons.Outlined.Close, contentDescription = "Close", modifier = Modifier.size(28.dp))
         }
+        val scroll = rememberScrollState()
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .fadingEnd(scroll)
+                .verticalScroll(scroll)
                 .padding(top = OrkaSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(OrkaSpacing.md),
         ) {
+            // A sentence is written large; a pasted paragraph steps down so that more of it can be seen.
+            val style = if (state.input.length > 90) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall
             BasicTextField(
                 value = state.input,
                 onValueChange = viewModel::updateInput,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 120.dp)
+                    .heightIn(min = 96.dp)
+                    .focusRequester(focus)
                     .semantics { contentDescription = "What needs to be done?" },
-                textStyle = MaterialTheme.typography.displaySmall.copy(color = OrkaFoam),
+                textStyle = style.copy(color = OrkaFoam),
                 cursorBrush = SolidColor(OrkaCyan),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 decorationBox = { field ->
@@ -919,6 +913,13 @@ private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel, onClose
     }
 }
 
+/** Looking for the deadline: the light has no place to stand yet. Runs only while it is shown. */
+@Composable
+private fun ReadingLight() {
+    val edge = rememberPulse(0.12f, 0.9f, 2_400)
+    Box(Modifier.fillMaxSize().litField({ edge.value }, TimeLight.at(Duration.ofDays(2))))
+}
+
 /**
  * The model is warmed up at app start, but a capture soon after launch can still meet a cold load
  * of several minutes, so the wait has to account for itself.
@@ -958,10 +959,12 @@ private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewMod
             .fillMaxSize()
             .background(OrkaAbyss),
     ) {
+        val scroll = rememberScrollState()
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState()),
+                .fadingEnd(scroll)
+                .verticalScroll(scroll),
         ) {
             val at = if (draft.primitiveType == PrimitiveType.TASK) draft.deadline else draft.eventStartTime ?: draft.deadline
             val now = remember(draft) { Instant.now() }
@@ -1065,7 +1068,7 @@ private fun DraftSwitch(drafts: List<TaskDraft>, selected: Int, onSelect: (Int) 
                     .clip(RoundedCornerShape(20.dp))
                     .background(fill)
                     .selectable(isSelected, role = Role.Tab) { onSelect(index) }
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
                 style = MaterialTheme.typography.titleSmall,
                 color = if (isSelected) OrkaInk else OrkaFoam,
             )

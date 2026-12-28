@@ -14,7 +14,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -82,7 +81,7 @@ private fun AllClear() {
             Modifier.statusBarsPadding().padding(horizontal = OrkaSpacing.edge).padding(bottom = 140.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text("All\nclear", style = silver(MaterialTheme.typography.displayLarge.copy(fontSize = 120.sp, lineHeight = 104.sp)))
+            Text("All\nclear", style = silver(MaterialTheme.typography.displayLarge.let { it.copy(fontSize = it.fontSize * 1.3f, lineHeight = it.lineHeight * 1.2f) }))
             Text("Tap + to add a task.", Modifier.padding(top = OrkaSpacing.md), style = MaterialTheme.typography.titleLarge, color = OrkaMist)
         }
     }

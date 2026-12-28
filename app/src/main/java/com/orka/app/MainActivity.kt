@@ -37,11 +37,16 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,10 +57,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,9 +75,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -237,7 +249,7 @@ class RootViewModel @Inject constructor(
             modelInstaller.installBundledModelIfAvailable()
             // Loads the model into memory now, in the background, rather than paying that same
             // cost (which real-device testing showed can run into minutes for a model this size)
-            // the first time the user actually taps Analyse. By the time they've described a task
+            // the first time the user actually taps Next. By the time they've described a task
             // and tapped the button, this has had a head start — best case it's already warm and
             // that tap only pays real inference latency.
             modelInstaller.warmUp()
@@ -282,12 +294,15 @@ fun OrkaApp(
     val onboardingCompleted = uiState.settings.onboardingCompleted
     val startRoute = if (onboardingCompleted) TasksRoute else OnboardingRoute
 
+    // A second tap before the first has taken effect must not open the task twice.
+    val openTask = { taskId: String -> navController.navigate(TaskDetailRoute(taskId)) { launchSingleTop = true } }
+
     val reminderId = pendingReminderId?.value
     LaunchedEffect(reminderId, onboardingCompleted) {
         if (reminderId != null && onboardingCompleted) {
             val taskId = viewModel.resolveTaskIdForReminder(reminderId)
             if (taskId != null) {
-                navController.navigate(TaskDetailRoute(taskId))
+                openTask(taskId)
             }
             // Clear regardless of whether the reminder resolved, so a stale/consumed id doesn't
             // re-trigger navigation on the next unrelated recomposition (e.g. a theme change).
@@ -300,7 +315,8 @@ fun OrkaApp(
             NavHost(
                 navController = navController,
                 startDestination = startRoute,
-                modifier = Modifier.fillMaxSize(),
+                // In landscape the camera or the system bar may take a side.
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
                 enterTransition = { enter(movesDeeper(initialState, targetState)) },
                 exitTransition = { exit(movesDeeper(initialState, targetState)) },
                 popEnterTransition = { enter(movesDeeper(initialState, targetState)) },
@@ -348,9 +364,9 @@ fun OrkaApp(
                         },
                     )
                 }
-                composable<CaptureRoute> {
+                composable<CaptureRoute> { entry ->
                     CaptureScreen(
-                        onClose = { navController.popBackStack() },
+                        onClose = { navController.leave(entry) },
                         // The form is finished with: back from the new task goes to the list.
                         onTaskCreated = { taskId ->
                             navController.navigate(TaskDetailRoute(taskId)) { popUpTo(CaptureRoute) { inclusive = true } }
@@ -358,20 +374,20 @@ fun OrkaApp(
                     )
                 }
                 composable<TasksRoute> {
-                    TasksScreen(onTaskClick = { taskId -> navController.navigate(TaskDetailRoute(taskId)) })
+                    TasksScreen(onTaskClick = { taskId -> openTask(taskId) })
                 }
                 composable<TaskDetailRoute> { backStackEntry ->
                     val route = backStackEntry.toRoute<TaskDetailRoute>()
-                    TaskDetailScreen(taskId = route.taskId, onBack = { navController.popBackStack() })
+                    TaskDetailScreen(taskId = route.taskId, onBack = { navController.leave(backStackEntry) })
                 }
                 composable<ArchiveRoute> {
-                    ArchiveScreen(onTaskClick = { taskId -> navController.navigate(TaskDetailRoute(taskId)) })
+                    ArchiveScreen(onTaskClick = { taskId -> openTask(taskId) })
                 }
                 composable<SettingsRoute> {
-                    SettingsScreen(onOpenDiagnostics = { navController.navigate(DiagnosticsRoute) })
+                    SettingsScreen(onOpenDiagnostics = { navController.navigate(DiagnosticsRoute) { launchSingleTop = true } })
                 }
-                composable<DiagnosticsRoute> {
-                    DiagnosticsScreen(onBack = { navController.popBackStack() }, onFix = viewModel::openSetup)
+                composable<DiagnosticsRoute> { entry ->
+                    DiagnosticsScreen(onBack = { navController.leave(entry) }, onFix = viewModel::openSetup)
                 }
             }
             val backStackEntry by navController.currentBackStackEntryAsState()
@@ -387,6 +403,14 @@ fun OrkaApp(
             }
         }
     }
+}
+
+/**
+ * Goes back from [screen], once. While a screen animates out it can still be tapped, and a second
+ * pop would remove the one underneath as well, down to an empty app.
+ */
+private fun NavHostController.leave(screen: NavBackStackEntry) {
+    if (currentBackStackEntry?.id == screen.id) popBackStack()
 }
 
 // Tabs lie side by side and slide sideways; a task or Diagnostics lies beneath the screen it was
@@ -417,10 +441,13 @@ private fun exit(move: Move): ExitTransition = fadeOut(tween(110)) + when (move)
     Move.UP -> slideOutVertically(tween(240)) { it / 9 }
 }
 
-/** Floats over the deep end of every screen, which stays visible behind it. */
+/** Floats over the bottom of every main screen, whose content fades out behind it. */
 @Composable
 private fun OrkaBar(navController: NavHostController, destination: NavDestination?) {
     val current = TOP_LEVEL.indexOfFirst { destination?.hasRoute(it.route::class) == true }
+    // On a pushed screen no tab is open; the one it belongs to stays marked.
+    var marked by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(current) { if (current >= 0) marked = current }
     val haptics = LocalHapticFeedback.current
 
     Row(
@@ -428,12 +455,13 @@ private fun OrkaBar(navController: NavHostController, destination: NavDestinatio
             .fillMaxWidth()
             .background(Brush.verticalGradient(0f to Color.Transparent, 0.38f to OrkaAbyss.copy(alpha = 0.95f), 1f to OrkaAbyss))
             .navigationBarsPadding()
-            .padding(start = 12.dp, end = OrkaSpacing.edge, top = 36.dp, bottom = 14.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .padding(start = 14.dp, end = OrkaSpacing.edge, top = 36.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f).selectableGroup()) {
+        TabLabels(Modifier.weight(1f)) {
             TOP_LEVEL.forEachIndexed { index, item ->
-                val selected = index == current
+                val selected = index == (if (current >= 0) current else marked)
                 val tint by animateColorAsState(if (selected) OrkaFoam else OrkaMist, label = "tab tint")
                 val mark by animateFloatAsState(if (selected) 1f else 0f, spring(stiffness = 420f), label = "tab mark")
                 Text(
@@ -441,7 +469,7 @@ private fun OrkaBar(navController: NavHostController, destination: NavDestinatio
                     Modifier
                         .clip(RoundedCornerShape(24.dp))
                         .selectable(selected = selected, role = Role.Tab) {
-                            if (selected) return@selectable
+                            if (index == current) return@selectable
                             haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                             // A pushed screen is popped first: otherwise it is saved as part of its tab
                             // and restored right away, and tapping that tab appears to do nothing.
@@ -459,7 +487,9 @@ private fun OrkaBar(navController: NavHostController, destination: NavDestinatio
                             val width = 22.dp.toPx() * mark
                             drawLine(OrkaCyan, Offset(center.x - width / 2, size.height - 6.dp.toPx()), Offset(center.x + width / 2, size.height - 6.dp.toPx()), 4.dp.toPx() * mark, StrokeCap.Round)
                         }
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                        .padding(horizontal = 10.dp, vertical = 14.dp),
+                    maxLines = 1,
+                    softWrap = false,
                     style = MaterialTheme.typography.titleMedium,
                     color = tint,
                 )
@@ -471,7 +501,7 @@ private fun OrkaBar(navController: NavHostController, destination: NavDestinatio
         Box(
             Modifier
                 .graphicsLayer { scaleX = scale; scaleY = scale }
-                .size(68.dp)
+                .size(60.dp)
                 .clip(TailShape)
                 .background(ElectricWave)
                 .clickable(interaction, ripple(), role = Role.Button) {
@@ -480,8 +510,22 @@ private fun OrkaBar(navController: NavHostController, destination: NavDestinatio
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = "New task", tint = Color.White, modifier = Modifier.size(36.dp))
+            Icon(Icons.Rounded.Add, contentDescription = "New task", tint = Color.White, modifier = Modifier.size(32.dp))
         }
+    }
+}
+
+/**
+ * Three words have to fit beside the button on any phone, so they grow with the system text size
+ * only as far as there is room.
+ */
+@Composable
+private fun TabLabels(modifier: Modifier = Modifier, labels: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    // What is left after the margins and the button, over the width of the words at normal size.
+    val limit = ((LocalConfiguration.current.screenWidthDp - 158) / 178f).coerceAtMost(1.3f)
+    CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(limit))) {
+        Row(modifier.selectableGroup()) { labels() }
     }
 }
 

@@ -312,7 +312,8 @@ ORKA is dark only. The rules live in `core:designsystem`:
 - **Light means nothing else.** Screens that aren't about a deadline are plain black.
 - **Still unless something is happening.** Light moves only while an alarm rings or ORKA reads a task.
 - **One family, Bricolage Grotesque**, in a text and a display cut (SIL Open Font License, see
-  `branding/`). The largest sizes are kept for time.
+  `branding/`). The largest sizes are kept for time, and give way on narrow phones.
+- **Ending a task can be undone.** Finishing or cancelling takes one tap, so Reopen takes one too.
 - **Direction carries meaning.** Tabs slide sideways; a task comes up from below and goes back down.
 - **Plain words, said once.** No implementation terms on screen, and no label for what is obvious.
 - Animations follow the system's "remove animations" setting.

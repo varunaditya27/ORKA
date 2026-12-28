@@ -4,9 +4,9 @@ import androidx.benchmark.macro.FrameTimingMetric
 import androidx.benchmark.macro.StartupMode
 import androidx.benchmark.macro.StartupTimingMetric
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Until
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,14 +41,16 @@ class StartupBenchmark {
         ) {
             pressHome()
             startActivityAndWait()
-            device.wait(Until.hasObject(By.text("Finish Setup")), 1_500)
-            device.findObject(By.text("Finish Setup"))?.click()
-            device.wait(Until.hasObject(By.text("Analyse")), 3_000)
+            device.wait(Until.hasObject(By.text("Skip for now")), 1_500)
+            device.findObject(By.text("Skip for now"))?.click()
+            device.wait(Until.hasObject(By.desc("New task")), 3_000)
+            device.findObject(By.desc("New task"))?.click()
+            device.wait(Until.hasObject(By.text("Next")), 3_000)
             device.findObject(By.clazz("android.widget.EditText"))?.text = "Prepare slides by tomorrow evening"
-            device.findObject(By.text("Analyse"))?.click()
-            device.wait(Until.hasObject(By.text("Confirm")), 3_000)
-            device.findObject(By.text("Confirm"))?.click()
-            device.wait(Until.hasObject(By.text("Mark Done")), 3_000)
+            device.findObject(By.text("Next"))?.click()
+            device.wait(Until.hasObject(By.text("Save task")), 3_000)
+            device.findObject(By.text("Save task"))?.click()
+            device.wait(Until.hasObject(By.text("Mark done")), 3_000)
         }
     }
 }

@@ -227,6 +227,9 @@ class AlarmManagerRegistrar @Inject constructor(
     }
 }
 
+/** The logo's blue, for the icon in the notification shade. */
+private const val ORKA_BLUE = 0xFF0A5CF5.toInt()
+
 @AndroidEntryPoint
 class OrkaAlarmReceiver : BroadcastReceiver() {
     @Inject lateinit var reminderDelivery: ReminderDelivery
@@ -263,6 +266,7 @@ class OrkaAlarmReceiver : BroadcastReceiver() {
 
                 val notification = NotificationCompat.Builder(context, ORKA_ALARM_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_notification_orka)
+                    .setColor(ORKA_BLUE)
                     .setContentTitle(notificationText)
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setCategory(NotificationCompat.CATEGORY_ALARM)

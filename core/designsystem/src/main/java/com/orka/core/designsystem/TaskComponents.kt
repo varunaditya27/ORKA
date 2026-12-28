@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -55,7 +56,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.orka.core.common.TimeFormatter
 import com.orka.core.common.displayName
 import com.orka.core.model.Task
@@ -83,7 +83,8 @@ fun shortDuration(duration: Duration): String {
     return when {
         minutes >= 48 * 60 -> "${minutes / (24 * 60)}d"
         minutes >= 60 -> "${minutes / 60}h"
-        else -> "${minutes}m"
+        minutes >= 1 -> "${minutes}m"
+        else -> "now"
     }
 }
 
@@ -146,7 +147,7 @@ fun TaskRow(
                 .clickable(role = Role.Button, onClick = onClick)
                 .then(if (isFirst) Modifier.statusBarsPadding() else Modifier)
                 .padding(horizontal = OrkaSpacing.edge)
-                .padding(top = if (near) 18.dp else 16.dp, bottom = if (near) 22.dp else 18.dp),
+                .padding(top = 16.dp, bottom = if (near) 20.dp else 16.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -155,15 +156,17 @@ fun TaskRow(
                     style = silver(
                         when {
                             left < Duration.ofHours(12) -> MaterialTheme.typography.displayLarge
-                            near -> MaterialTheme.typography.displayMedium.copy(fontSize = 64.sp, lineHeight = 62.sp)
-                            left < Duration.ofDays(7) -> MaterialTheme.typography.displaySmall.copy(fontSize = 44.sp)
+                            near -> MaterialTheme.typography.displayMedium.let { it.copy(fontSize = it.fontSize * 1.2f, lineHeight = it.lineHeight * 1.15f) }
+                            left < Duration.ofDays(7) -> MaterialTheme.typography.displaySmall.let { it.copy(fontSize = it.fontSize * 1.1f) }
                             else -> MaterialTheme.typography.headlineLarge
                         },
                     ),
                 )
-                Text(
-                    if (left.isNegative) "late" else dayWord(task.deadline, now),
-                    Modifier.alignByBaseline(),
+                val day = if (left.isNegative) "late" else dayWord(task.deadline, now)
+                if (left.abs().toMinutes() >= 1) Text(
+                    day,
+                    // "late" is already part of what is read out for the time.
+                    if (left.isNegative) Modifier.alignByBaseline().clearAndSetSemantics {} else Modifier.alignByBaseline(),
                     style = if (near) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
                     color = if (near) OrkaFoam else OrkaMist,
                 )
@@ -181,7 +184,10 @@ fun TaskRow(
 /** Large type in metal, shaded like the wordmark. */
 fun silver(style: TextStyle): TextStyle = style.copy(brush = SilverText)
 
-/** The top of a screen about one task, lit as the task is in the list. */
+/**
+ * The top of a screen about one task, lit as the task is in the list. It opens already lit; the light
+ * only travels when the deadline does.
+ */
 @Composable
 fun LitHeader(fill: Float, glow: Glow, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shown = animateFloatAsState(fill, tween(700), label = "fill")
@@ -190,7 +196,7 @@ fun LitHeader(fill: Float, glow: Glow, modifier: Modifier = Modifier, content: @
     val far by animateColorAsState(glow.far, tween(700), label = "far")
     OnLight {
         Column(
-            modifier.fillMaxWidth().litField({ shown.value }, Glow(edge, body, far)).statusBarsPadding().padding(bottom = 36.dp),
+            modifier.fillMaxWidth().litField({ shown.value }, Glow(edge, body, far)).statusBarsPadding().padding(bottom = 28.dp),
             content = content,
         )
     }
@@ -242,10 +248,10 @@ fun ReminderPoint(
     }
 }
 
-/** What it is and how much work it takes, on one line; the icons say which is which. */
+/** What it is and how much work it takes; the icons say which is which. */
 @Composable
 fun TaskFacts(category: TaskCategory, effortMinutes: Int, modifier: Modifier = Modifier, kind: String? = null) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(OrkaSpacing.xs)) {
         CategoryLabel(category)
         kind?.let { IconLabel(Icons.Outlined.Event, it, OrkaMist) }
         IconLabel(Icons.Outlined.HourglassEmpty, TimeFormatter.humanizeDuration(Duration.ofMinutes(effortMinutes.toLong())) + " of work", OrkaMist)
@@ -255,8 +261,8 @@ fun TaskFacts(category: TaskCategory, effortMinutes: Int, modifier: Modifier = M
 /** A name and its value; the value carries the weight. */
 @Composable
 fun FactRow(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = OrkaFoam) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = OrkaMist)
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(OrkaSpacing.md)) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = OrkaMist)
         Text(value, style = MaterialTheme.typography.titleSmall, color = valueColor)
     }
 }

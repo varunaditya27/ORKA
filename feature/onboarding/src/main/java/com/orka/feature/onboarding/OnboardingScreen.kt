@@ -48,6 +48,7 @@ import com.orka.core.designsystem.OrkaMist
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
 import com.orka.core.designsystem.OrkaWordmark
+import com.orka.core.designsystem.fadingEnd
 import com.orka.core.designsystem.glass
 import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
@@ -149,10 +150,12 @@ fun OnboardingRoute(
                     .safeDrawingPadding()
                     .padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.lg),
             ) {
+                val scroll = rememberScrollState()
                 Column(
                     Modifier
                         .weight(1f)
-                        .verticalScroll(rememberScrollState()),
+                        .fadingEnd(scroll)
+                        .verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(OrkaSpacing.sm),
                 ) {
                     OrkaWordmark(Modifier.width(196.dp).padding(vertical = OrkaSpacing.sm))

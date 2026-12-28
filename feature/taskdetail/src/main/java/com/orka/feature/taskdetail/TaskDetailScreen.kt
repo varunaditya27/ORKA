@@ -9,11 +9,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -28,11 +30,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,7 +52,7 @@ import com.orka.core.designsystem.OrkaSurface
 import com.orka.core.designsystem.ReminderPoint
 import com.orka.core.designsystem.TaskFacts
 import com.orka.core.designsystem.TimeLight
-import com.orka.core.designsystem.launchOrkaDateTimePicker
+import com.orka.core.designsystem.rememberDateTimePicker
 import com.orka.core.designsystem.rememberNow
 import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
@@ -63,6 +63,7 @@ import com.orka.core.model.InteractionType
 import com.orka.core.model.PrimitiveType
 import com.orka.core.model.ReminderStatus
 import com.orka.core.model.RescheduleSuggestion
+import com.orka.core.model.SchedulingContext
 import com.orka.core.model.Task
 import com.orka.core.model.TaskRepository
 import com.orka.core.model.TaskRescheduleAdvisor
@@ -190,6 +191,30 @@ class TaskDetailViewModel @Inject constructor(
         null
     }
 
+    /** Undoes finishing or cancelling, and plans fresh reminders for whatever time is left. */
+    fun reopen() {
+        val task = uiState.value.task ?: return
+        if (isProcessingAction.value) return
+        isProcessingAction.value = true
+        viewModelScope.launch {
+            try {
+                val now = Instant.now()
+                val reopened = taskRepository.upsertTask(task.copy(status = TaskStatus.PENDING, completedAt = null, updatedAt = now))
+                val reminders = if (reopened.deadline.isAfter(now)) {
+                    schedulerOrchestrator.schedule(
+                        reopened,
+                        SchedulingContext(behaviorProfileRepository.getProfile(), uiState.value.interactions, now),
+                    ).second
+                } else {
+                    emptyList()
+                }
+                schedulerOrchestrator.persistSchedule(reopened.id, reminders)
+            } finally {
+                isProcessingAction.value = false
+            }
+        }
+    }
+
     fun dismissTask() {
         val task = uiState.value.task ?: return
         if (isProcessingAction.value) return
@@ -228,8 +253,8 @@ fun TaskDetailRoute(
             item(key = "hero") { TaskHero(task, now, onBack) }
             if (task == null) return@LazyColumn
 
-            if (task.isOpen) {
-                item(key = "actions") { TaskActions(task, state, viewModel, Modifier.animateItem()) }
+            item(key = "actions") {
+                if (task.isOpen) TaskActions(task, state, viewModel) else ClosedActions(state, viewModel)
             }
             item(key = "facts") {
                 TaskFacts(
@@ -277,20 +302,20 @@ private val Task.isOpen get() = status != TaskStatus.COMPLETED && status != Task
 /** The countdown, on the same light as the task had in the list. */
 @Composable
 private fun TaskHero(task: Task?, now: Instant, onBack: () -> Unit) {
-    val left = task?.let { Duration.between(now, it.deadline) }
-    val open = task?.isOpen == true && left != null
-    LitHeader(
-        // Finishing or cancelling a task puts its light out.
-        if (open) TimeLight.fill(left!!) else 0f,
-        TimeLight.at(left ?: Duration.ZERO),
-    ) {
+    val back: @Composable () -> Unit = {
         IconButton(onClick = onBack, modifier = Modifier.padding(start = OrkaSpacing.sm, top = OrkaSpacing.sm)) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
         }
-        if (task == null || left == null) {
-            Text("Loading task...", Modifier.padding(horizontal = OrkaSpacing.edge), style = MaterialTheme.typography.bodyLarge)
-            return@LitHeader
-        }
+    }
+    // Gone in a blink; drawing any light for it would only make the real one jump into place.
+    if (task == null) {
+        Box(Modifier.statusBarsPadding()) { back() }
+        return
+    }
+    val left = Duration.between(now, task.deadline)
+    // Finishing or cancelling a task puts its light out.
+    LitHeader(if (task.isOpen) TimeLight.fill(left) else 0f, TimeLight.at(left)) {
+        back()
         Column(Modifier.padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.sm)) {
             Text(task.title, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(OrkaSpacing.md))
@@ -306,7 +331,7 @@ private fun TaskHero(task: Task?, now: Instant, onBack: () -> Unit) {
                             TaskStatus.DISMISSED -> "Cancelled"
                             else -> TimeFormatter.humanizeDuration(left.abs()) + if (left.isNegative) " late" else ""
                         },
-                        style = silver(MaterialTheme.typography.displayMedium.copy(fontSize = 60.sp, lineHeight = 62.sp)),
+                        style = silver(MaterialTheme.typography.displayMedium.let { it.copy(fontSize = it.fontSize * 1.2f, lineHeight = it.lineHeight * 1.15f) }),
                     )
                     Text(
                         when {
@@ -324,7 +349,7 @@ private fun TaskHero(task: Task?, now: Instant, onBack: () -> Unit) {
 
 @Composable
 private fun TaskActions(task: Task, state: TaskDetailUiState, viewModel: TaskDetailViewModel, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
+    val pickTime = rememberDateTimePicker { viewModel.reschedule(it) }
     Column(
         modifier.padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.md),
         verticalArrangement = Arrangement.spacedBy(OrkaSpacing.sm),
@@ -336,8 +361,7 @@ private fun TaskActions(task: Task, state: TaskDetailUiState, viewModel: TaskDet
             },
             second = {
                 OrkaActionButton("Pick a time", ActionEmphasis.SECONDARY, it, enabled = !state.isProcessingAction) {
-                    val initial = maxOf(task.deadline, Instant.now()).atZone(ZoneId.systemDefault())
-                    launchOrkaDateTimePicker(context, initial) { picked -> viewModel.reschedule(picked) }
+                    pickTime(maxOf(task.deadline, Instant.now()).atZone(ZoneId.systemDefault()))
                 }
             },
         )
@@ -346,6 +370,18 @@ private fun TaskActions(task: Task, state: TaskDetailUiState, viewModel: TaskDet
             Text(state.rescheduleMessage.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = OrkaCyan)
         }
     }
+}
+
+/** One tap ends a task, so one tap has to be able to bring it back. */
+@Composable
+private fun ClosedActions(state: TaskDetailUiState, viewModel: TaskDetailViewModel) {
+    OrkaActionButton(
+        "Reopen",
+        ActionEmphasis.SECONDARY,
+        Modifier.padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.md),
+        enabled = !state.isProcessingAction,
+        onClick = viewModel::reopen,
+    )
 }
 
 @Composable

@@ -81,7 +81,11 @@ data class AlarmCapabilities(
     val fullScreenIntentGranted: Boolean = true,
     val batteryOptimizationIgnored: Boolean = false,
     val oemActionNeeded: Boolean = false,
-)
+) {
+    /** Nothing Android can report on is keeping an alarm from ringing on time, on screen. */
+    val allGranted: Boolean
+        get() = exactAlarmsGranted && notificationsGranted && alarmChannelEnabled && fullScreenIntentGranted && batteryOptimizationIgnored
+}
 
 enum class ParseMode {
     GEMMA,

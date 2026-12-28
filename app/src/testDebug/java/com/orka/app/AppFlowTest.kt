@@ -8,7 +8,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.os.PowerManager
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -171,6 +174,38 @@ class AppFlowTest {
         scenario!!.onActivity { (it as MainActivity).onBackPressedDispatcher.onBackPressed() }
         waitFor("Submit form by tomorrow 5pm")
         waitFor("Next")
+    }
+
+    /** A screen can still be tapped while it animates out; the second tap used to empty the app. */
+    @Test
+    fun tappingBackTwiceQuicklyStopsAtTheList() {
+        seedTask("Pay fees")
+        openMain()
+        waitFor("Pay fees")
+        compose.onNodeWithText("Pay fees").performClick()
+        waitFor("Mark done")
+        val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        scenario!!.onActivity {
+            back()
+            back()
+        }
+        waitUntil("the list") { !exists("Mark done") && exists("Pay fees") }
+    }
+
+    @Test
+    fun aTaskFinishedByMistakeCanBeReopened() {
+        val task = seedTask("Pay fees")
+        openMain()
+        waitFor("Pay fees")
+        compose.onNodeWithText("Pay fees").performClick()
+        waitFor("Mark done")
+        compose.onNodeWithText("Mark done").performClick()
+        // Dimmed until finishing the task has been saved completely.
+        waitUntil("Reopen to be ready") { compose.onAllNodes(hasText("Reopen") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Reopen").performClick()
+        waitFor("Mark done")
+        waitUntil("new reminders") { runBlocking { graph.tasks().getAllScheduledReminders().any { it.taskId == task.id } } }
+        assertThat(runBlocking { graph.tasks().getTask(task.id) }!!.completedAt).isNull()
     }
 
     @Test
