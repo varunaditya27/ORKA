@@ -1,30 +1,49 @@
 package com.orka.feature.diagnostics
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
-import com.orka.core.common.displayName
+import com.orka.core.designsystem.FactRow
 import com.orka.core.designsystem.OrkaActionButton
-import com.orka.core.designsystem.OrkaScreenContainer
+import com.orka.core.designsystem.OrkaFlare
+import com.orka.core.designsystem.OrkaGlacier
 import com.orka.core.designsystem.OrkaScreenHeader
+import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.DiagnosticsRepository
 import com.orka.core.model.DiagnosticsSnapshot
-import com.orka.core.model.RlReadiness
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,6 +64,8 @@ class DiagnosticsViewModel @Inject constructor(
 
 @Composable
 fun DiagnosticsRoute(
+    onBack: () -> Unit,
+    onFix: () -> Unit,
     viewModel: DiagnosticsViewModel = hiltViewModel(),
 ) {
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
@@ -55,71 +76,56 @@ fun DiagnosticsRoute(
         onPauseOrDispose { }
     }
 
+    // The phone maker's own auto-start switch isn't here: Android can't tell whether it is on.
+    val checks = listOf(
+        "Notifications" to (capabilities.notificationsGranted && capabilities.alarmChannelEnabled),
+        "Ring on time" to capabilities.exactAlarmsGranted,
+        "Show on lock screen" to capabilities.fullScreenIntentGranted,
+        "Run in background" to capabilities.batteryOptimizationIgnored,
+    )
+    val allGood = checks.all { it.second }
+
     OrkaSurface {
-        OrkaScreenContainer(
-            modifier = Modifier.verticalScroll(rememberScrollState()),
-        ) {
-            OrkaScreenHeader("Diagnostics")
-
-            Text("Alarm capability checks", style = MaterialTheme.typography.headlineMedium)
-            CapabilityRow("Exact alarms", isOk = capabilities.exactAlarmsGranted)
-            CapabilityRow("Notifications", isOk = capabilities.notificationsGranted)
-            CapabilityRow("Alarm channel enabled", isOk = capabilities.alarmChannelEnabled)
-            CapabilityRow("Full-screen alarm display", isOk = capabilities.fullScreenIntentGranted)
-            CapabilityRow("Battery unrestricted", isOk = capabilities.batteryOptimizationIgnored)
-            CapabilityRow("OEM setup", isOk = !capabilities.oemActionNeeded)
-
-            Text("Schedule", style = MaterialTheme.typography.headlineMedium)
-            Text(
-                "Next reminder: ${snapshot.nextReminder?.scheduledTime?.let(TimeFormatter::formatInstant) ?: "None"}",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                "Last fired reminder: ${snapshot.lastFiredReminder?.let { it.actualFireTime ?: it.scheduledTime }?.let(TimeFormatter::formatInstant) ?: "None"}",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text("Scheduler mode: ${snapshot.activeSchedulerMode.displayName()}", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "RL readiness: ${rlReadinessText(snapshot.rlReadiness)}",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-
-            Text("Model", style = MaterialTheme.typography.headlineMedium)
-            Text("Model: ${snapshot.modelInstallState.availability.displayName()}", style = MaterialTheme.typography.bodyLarge)
-            snapshot.modelInstallState.modelPath?.let {
-                Text("Path: $it", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.statusBarsPadding()) {
+            IconButton(onClick = onBack, modifier = Modifier.padding(start = OrkaSpacing.sm, top = OrkaSpacing.sm)) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
             }
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = OrkaSpacing.edge)
+                    .padding(top = OrkaSpacing.sm, bottom = OrkaSpacing.lg),
+                verticalArrangement = Arrangement.spacedBy(OrkaSpacing.md),
+            ) {
+                OrkaScreenHeader("Alarm check", supporting = if (allGood) "All good" else "Some alarms may not reach you")
+                checks.forEach { (label, ok) -> CapabilityRow(label, ok) }
+                if (!allGood) OrkaActionButton("Fix", ActionEmphasis.PRIMARY, onClick = onFix)
 
-            if (snapshot.warnings.isNotEmpty()) {
-                Text("Warnings", style = MaterialTheme.typography.headlineMedium)
-                snapshot.warnings.forEach { warning ->
-                    Text(warning, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
-                }
+                Spacer(Modifier.height(OrkaSpacing.sm))
+                FactRow("Next alarm", snapshot.nextReminder?.scheduledTime?.let(TimeFormatter::formatInstant) ?: "None")
+                FactRow(
+                    "Last alarm",
+                    snapshot.lastFiredReminder?.let { it.actualFireTime ?: it.scheduledTime }?.let(TimeFormatter::formatInstant) ?: "None",
+                )
             }
-
-            OrkaActionButton(text = "Refresh", emphasis = ActionEmphasis.PRIMARY, onClick = viewModel::refresh)
         }
     }
-}
-
-// RlReadiness.NotReady's default toString() would render as "NotReady(reason=...)" — a Kotlin
-// data class dump, not user-facing text. Extract the field directly instead.
-private fun rlReadinessText(readiness: RlReadiness): String = when (readiness) {
-    is RlReadiness.Ready -> "Ready"
-    is RlReadiness.NotReady -> readiness.reason
 }
 
 @Composable
 private fun CapabilityRow(label: String, isOk: Boolean) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(OrkaSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        Text(
-            if (isOk) "OK" else "Action needed",
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (isOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        Icon(
+            if (isOk) Icons.Outlined.Check else Icons.Outlined.ErrorOutline,
+            contentDescription = if (isOk) "On" else "Off",
+            tint = if (isOk) OrkaGlacier else OrkaFlare,
+            modifier = Modifier.size(20.dp),
         )
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
     }
 }

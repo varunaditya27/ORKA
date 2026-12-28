@@ -253,7 +253,6 @@ data class DiagnosticsSnapshot(
 )
 
 data class UserSettings(
-    val darkModeOverride: Boolean? = null,
     val onboardingCompleted: Boolean = false,
     val diagnosticsEnabled: Boolean = true,
     val adaptiveSchedulingEnabled: Boolean = true,

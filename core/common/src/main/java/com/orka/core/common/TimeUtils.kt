@@ -14,7 +14,10 @@ enum class UrgencyTier {
 object TimeFormatter {
     private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
     private val ABSOLUTE_TIME_FORMATTER: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("EEE, d MMM · h:mm a", Locale.ENGLISH)
+        DateTimeFormatter.ofPattern("EEE, d MMM 'at' h:mm a", Locale.ENGLISH)
+
+    private val DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH)
+    private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
 
     fun humanizeDuration(duration: Duration): String {
         val totalMinutes = duration.toMinutes().coerceAtLeast(0)
@@ -29,9 +32,15 @@ object TimeFormatter {
         }.joinToString(" ")
     }
 
-    /** Formats an absolute instant in ORKA's IST baseline, e.g. "Wed, 2 Apr · 9:00 PM". */
+    /** Formats an absolute instant in ORKA's IST baseline, e.g. "Wed, 2 Apr at 9:00 PM". */
     fun formatInstant(instant: Instant, zoneId: ZoneId = IST_ZONE): String =
         ABSOLUTE_TIME_FORMATTER.format(instant.atZone(zoneId))
+
+    /** "Fri, 1 Jan" */
+    fun formatDay(instant: Instant, zoneId: ZoneId = IST_ZONE): String = DAY_FORMATTER.format(instant.atZone(zoneId))
+
+    /** "10:00 AM" */
+    fun formatTime(instant: Instant, zoneId: ZoneId = IST_ZONE): String = TIME_FORMATTER.format(instant.atZone(zoneId))
 }
 
 object UrgencyCalculator {

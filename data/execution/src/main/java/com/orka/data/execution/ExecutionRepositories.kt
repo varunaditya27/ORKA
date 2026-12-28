@@ -46,7 +46,6 @@ import kotlinx.coroutines.flow.update
 private val Context.userSettingsStore by preferencesDataStore(name = "orka_settings")
 
 private object SettingsKeys {
-    val darkModeOverride = stringPreferencesKey("dark_mode_override")
     val onboardingCompleted = booleanPreferencesKey("onboarding_completed")
     val diagnosticsEnabled = booleanPreferencesKey("diagnostics_enabled")
     val adaptiveSchedulingEnabled = booleanPreferencesKey("adaptive_scheduling_enabled")
@@ -69,11 +68,6 @@ class PreferencesSettingsRepository @Inject constructor(
     override suspend fun update(transform: (UserSettings) -> UserSettings) {
         context.userSettingsStore.edit { prefs ->
             val updated = transform(preferencesToSettings(prefs))
-            prefs[SettingsKeys.darkModeOverride] = when (updated.darkModeOverride) {
-                true -> "dark"
-                false -> "light"
-                null -> "system"
-            }
             prefs[SettingsKeys.onboardingCompleted] = updated.onboardingCompleted
             prefs[SettingsKeys.diagnosticsEnabled] = updated.diagnosticsEnabled
             prefs[SettingsKeys.adaptiveSchedulingEnabled] = updated.adaptiveSchedulingEnabled
@@ -83,11 +77,6 @@ class PreferencesSettingsRepository @Inject constructor(
     }
 
     private fun preferencesToSettings(preferences: Preferences): UserSettings = UserSettings(
-        darkModeOverride = when (preferences[SettingsKeys.darkModeOverride]) {
-            "dark" -> true
-            "light" -> false
-            else -> null
-        },
         onboardingCompleted = preferences[SettingsKeys.onboardingCompleted] ?: false,
         diagnosticsEnabled = preferences[SettingsKeys.diagnosticsEnabled] ?: true,
         adaptiveSchedulingEnabled = preferences[SettingsKeys.adaptiveSchedulingEnabled] ?: true,

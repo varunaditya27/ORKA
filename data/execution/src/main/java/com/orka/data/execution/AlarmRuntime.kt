@@ -26,12 +26,12 @@ import com.orka.core.model.Task
 import com.orka.core.model.TaskRepository
 import dagger.Binds
 import dagger.Module
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
 import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import dagger.assisted.Assisted
-import dagger.assisted.AssistedInject
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -70,7 +70,7 @@ class DefaultAlarmActionResolver @Inject constructor() : AlarmActionResolver {
             // An exam or a flight can't be done in two halves; only work can.
             !isEvent && task.estimatedEffortMinutes > 120 && hoursRemaining > 48 -> AlarmActionOption(
                 InteractionType.SPLIT_TASK,
-                "Break this down",
+                "Split in two",
                 ActionEmphasis.SECONDARY,
             )
 
@@ -88,15 +88,15 @@ class DefaultAlarmActionResolver @Inject constructor() : AlarmActionResolver {
         }
 
         return listOf(
-            AlarmActionOption(InteractionType.START_TASK, "Start Now", ActionEmphasis.PRIMARY),
+            AlarmActionOption(InteractionType.START_TASK, "Start", ActionEmphasis.PRIMARY),
             contextAction,
             AlarmActionOption(InteractionType.MARK_DONE, "Done", ActionEmphasis.SECONDARY),
             AlarmActionOption(
                 InteractionType.ACKNOWLEDGE,
-                if (consecutiveSnoozes >= 3) "I know, remind me later" else "Acknowledge",
+                if (consecutiveSnoozes >= 3) "Remind me later" else "Got it",
                 ActionEmphasis.TERTIARY,
             ),
-            AlarmActionOption(InteractionType.DISMISS_TASK, "Dismiss task", ActionEmphasis.TERTIARY),
+            AlarmActionOption(InteractionType.DISMISS_TASK, "Cancel task", ActionEmphasis.TERTIARY),
         )
     }
 }
@@ -216,10 +216,10 @@ class AlarmManagerRegistrar @Inject constructor(
     private fun createChannel() {
         val channel = NotificationChannel(
             ORKA_ALARM_CHANNEL_ID,
-            "ORKA alarms",
+            "Alarms",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Full-screen and heads-up alarm delivery for ORKA reminders"
+            description = "Rings when a task needs you"
             enableVibration(true)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
@@ -263,8 +263,7 @@ class OrkaAlarmReceiver : BroadcastReceiver() {
 
                 val notification = NotificationCompat.Builder(context, ORKA_ALARM_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_notification_orka)
-                    .setContentTitle("ORKA")
-                    .setContentText(notificationText)
+                    .setContentTitle(notificationText)
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setCategory(NotificationCompat.CATEGORY_ALARM)
                     .setAutoCancel(false)

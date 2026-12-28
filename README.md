@@ -49,7 +49,7 @@ ORKA uses `AlarmManager`-driven exact alarms and an action surface designed for 
 The model is **not** bundled into the APK. Push `gemma-4-E4B-it.litertlm` to the device once via `adb push` (see Quick start below); ORKA detects it at that fixed path directly and runs inference through the LiteRT-LM Kotlin `Engine`/`Conversation` API (`com.google.ai.edge.litertlm:litertlm-android`) — no MediaPipe `LlmInference` dependency required.
 
 - The model survives app reinstalls/updates — it's outside the app's own storage and outside the APK, so every subsequent `assembleDebug`/`installDebug` is a lightweight build.
-- No manual model-path typing during onboarding; ORKA re-checks automatically.
+- No manual model-path typing; ORKA re-checks automatically.
 - Fallback parsing remains available if the model isn't present or fails to load.
 - Inference tries NPU, then GPU, then CPU, using whichever backend actually initializes on the device — CPU (with an explicit thread count) is the guaranteed-available last resort.
 - Swapping between multiple pushed `.litertlm` files (e.g. to compare size/quality/latency) is config-driven from your PC — see `model_config.yaml.example` and `scripts/push_model.sh`, no on-device editing or rebuild required.
@@ -112,8 +112,8 @@ device) and selects it as the active model in one step.
 ### 🎬 3) First launch behavior
 
 - ORKA detects the pushed model at `/data/local/tmp/gemma-4-E4B-it.litertlm` automatically.
-- Onboarding/Settings show model status and a "Retry Model Provisioning" action if you push
-  the file after the app is already running.
+- Settings shows "Offline AI: On" once the model is found. If you push the file while the app is
+  running, tap that row to look again.
 
 ---
 

@@ -85,7 +85,8 @@ flowchart TB
 
 ### DataStore preferences
 
-- `UserSettings` persists onboarding completion, scheduler toggles, and theme state.
+- `UserSettings` persists onboarding completion and scheduler toggles. The two scheduler toggles are
+  one "Smart timing" switch in the UI.
 - Model metadata surfaces through `ModelInstallState` from `ModelInstaller`.
 
 ### Runtime state model
@@ -121,7 +122,7 @@ builds stay lightweight regardless of how often the app itself is rebuilt/reinst
 - `DefaultTaskParser.parse()` re-runs this cheap detection (just `exists()`/`length()`, no I/O
   over the model bytes) on every parse call, so a model pushed after the app is already running
   is picked up on the next capture without needing a restart.
-- Onboarding/settings expose status + a manual retry action, without requiring path entry.
+- Settings exposes status + a manual retry action, without requiring path entry.
 
 ### Inference pipeline
 
@@ -293,7 +294,22 @@ OEM action-required handling includes:
 - OPPO
 - OnePlus / OPlus
 
-This powers onboarding and diagnostics guidance for aggressive process management environments.
+This powers setup guidance for aggressive process management environments.
+
+---
+
+### Interface
+
+ORKA is dark only. The rules live in `core:designsystem`:
+
+- **Blue means time is pressing.** `OrkaUltra` fills areas, not just accents. Times fade from ice to
+  mist as deadlines get further away, and `OrkaFlare`, the only warm colour, means late or failed.
+- **The waterline** (`Waterline`) rises with the share of time already spent on a task. It moves only
+  while something is happening: an alarm ringing, or ORKA reading a task.
+- **One family, Satoshi.** Hierarchy is size and weight, and the largest sizes are kept for time.
+- **Direction carries meaning.** Tabs slide sideways; a task comes up from below and goes back down.
+- **Plain words, said once.** No implementation terms on screen, and no label for what is obvious.
+- Animations follow the system's "remove animations" setting.
 
 ---
 

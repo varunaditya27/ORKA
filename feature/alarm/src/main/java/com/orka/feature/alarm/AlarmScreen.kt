@@ -1,10 +1,24 @@
 package com.orka.feature.alarm
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,24 +32,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
-import com.orka.core.common.UrgencyTier
 import com.orka.core.common.UrgencyCalculator
-import com.orka.core.common.displayName
-import com.orka.core.designsystem.AlarmBackground
+import com.orka.core.designsystem.OnWater
+import com.orka.core.designsystem.OrkaAbyss
 import com.orka.core.designsystem.OrkaActionButton
-import com.orka.core.designsystem.OrkaEyebrow
+import com.orka.core.designsystem.OrkaButtonPair
+import com.orka.core.designsystem.OrkaFlare
+import com.orka.core.designsystem.OrkaSpacing
+import com.orka.core.designsystem.Waterline
 import com.orka.core.designsystem.launchOrkaDateTimePicker
+import com.orka.core.designsystem.rememberNow
+import com.orka.core.designsystem.shortDuration
+import com.orka.core.designsystem.timeSpentFraction
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.AlarmActionOption
 import com.orka.core.model.AlarmActionResolver
 import com.orka.core.model.BehaviorProfileRepository
 import com.orka.core.model.InteractionEvent
 import com.orka.core.model.InteractionType
+import com.orka.core.model.PrimitiveType
 import com.orka.core.model.RescheduleSuggestion
 import com.orka.core.model.Task
 import com.orka.core.model.TaskRepository
@@ -169,7 +190,7 @@ class AlarmViewModel @Inject constructor(
                 updateIfStillShowing(state.reminderId) {
                     it.copy(
                         rescheduleProposal = suggestion
-                            ?: RescheduleSuggestion(defaultRescheduleDeadline(task, Instant.now()), reason = "Same time, next available day"),
+                            ?: RescheduleSuggestion(defaultRescheduleDeadline(task, Instant.now()), reason = ""),
                     )
                 }
             } finally {
@@ -244,7 +265,7 @@ class AlarmViewModel @Inject constructor(
                         schedulerOrchestrator.persistSchedule(task.id, emptyList())
                     }
 
-                    // After repeated snoozes this button reads "I know, remind me later", so there
+                    // After repeated snoozes this button reads "Remind me later", so there
                     // has to be a later. A no-op while other reminders are still planned.
                     InteractionType.ACKNOWLEDGE -> schedulerOrchestrator.ensureFollowUp(
                         task,
@@ -303,9 +324,9 @@ class AlarmViewModel @Inject constructor(
             secondEffort = suggestion.secondEffortMinutes
         } else {
             firstEffort = (totalEffort / 2).coerceAtLeast(1)
-            firstTitle = "${task.title} — part 1"
+            firstTitle = "${task.title}, part 1"
             secondEffort = totalEffort - firstEffort
-            secondTitle = "${task.title} — part 2"
+            secondTitle = "${task.title}, part 2"
         }
 
         val remaining = Duration.between(now, task.deadline)
@@ -376,142 +397,176 @@ fun AlarmRoute(
     val shownReminderId = state.reminderId.orEmpty()
     val onHandled = { onComplete(shownReminderId) }
     LaunchedEffect(state.isUnavailable, shownReminderId) { if (state.isUnavailable) onHandled() }
-    val context = LocalContext.current
-    // Splitting via Gemma can take a few seconds; backing out mid-flight (ViewModel gets
-    // cleared, cancelling the in-progress coroutine) could orphan a half-completed split —
-    // e.g. the original marked DISMISSED but only one of the two new parts created. Swallow
-    // back presses for that narrow window instead.
+    // Splitting via Gemma can take a while; backing out mid-flight clears the ViewModel and cancels
+    // the coroutine, which could leave a half-finished split behind. Swallow back until it's done.
     androidx.activity.compose.BackHandler(enabled = state.isProcessingSplit) {}
+    val now by rememberNow()
     val task = state.task
-    val anchor = task?.let { if (it.primitiveType == com.orka.core.model.PrimitiveType.EVENT) it.eventStartTime ?: it.deadline else it.deadline }
-    val tier = anchor?.let { UrgencyCalculator.tier(it, Instant.now()) } ?: UrgencyTier.CALM
 
-    AlarmBackground(tier = tier) {
-        androidx.compose.foundation.layout.Column(
-            modifier = Modifier
-                .fillMaxSize()
-                // The activity draws edge to edge; keep text and buttons clear of the system bars.
-                .safeDrawingPadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            androidx.compose.foundation.layout.Column(
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                OrkaEyebrow("ORKA")
-                Text(
-                    task?.title ?: "Loading...",
-                    style = MaterialTheme.typography.displayLarge,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                state.reminderLabel?.let {
-                    Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                task?.let {
-                    val effectiveAnchor = if (it.primitiveType == com.orka.core.model.PrimitiveType.EVENT) {
-                        it.eventStartTime ?: it.deadline
-                    } else {
-                        it.deadline
-                    }
-                    val delta = Duration.between(Instant.now(), effectiveAnchor)
-                    val dueText = if (delta.isNegative) {
-                        "Overdue by ${TimeFormatter.humanizeDuration(delta.abs())}"
-                    } else {
-                        if (it.primitiveType == com.orka.core.model.PrimitiveType.EVENT) {
-                            "Starts in ${TimeFormatter.humanizeDuration(delta)}"
-                        } else {
-                            "Due in ${TimeFormatter.humanizeDuration(delta)}"
-                        }
-                    }
-                    Text(
-                        dueText,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(it.category.displayName(), style = MaterialTheme.typography.labelMedium)
-                }
-            }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(OrkaAbyss),
+    ) {
+        // Full screen when time is up. Never below half, so the buttons always stand in the water.
+        val spent = task?.let { timeSpentFraction(it.createdAt, it.anchor, now) } ?: 0f
+        Waterline(level = 0.52f + 0.52f * spent, flowing = true)
 
-            androidx.compose.foundation.layout.Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+        OnWater {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    // The activity draws edge to edge; keep text and buttons clear of the system bars.
+                    .safeDrawingPadding()
+                    .padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.lg),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                val proposal = state.rescheduleProposal
-                if (proposal != null) {
-                    Text(proposal.reason, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OrkaActionButton(
-                        text = "Move to ${TimeFormatter.formatInstant(proposal.newDeadline)}",
-                        emphasis = ActionEmphasis.PRIMARY,
-                        enabled = !state.isHandlingAction,
-                        onClick = { viewModel.handleAction(InteractionType.RESCHEDULE, proposal.newDeadline, onHandled) },
-                    )
-                    OrkaActionButton(
-                        text = "Pick date & time",
-                        emphasis = ActionEmphasis.SECONDARY,
-                        enabled = !state.isHandlingAction,
-                        onClick = {
-                            launchOrkaDateTimePicker(context, proposal.newDeadline.atZone(ZoneId.systemDefault())) { picked ->
-                                if (picked.isAfter(Instant.now())) {
-                                    viewModel.handleAction(InteractionType.RESCHEDULE, picked, onHandled)
-                                }
-                            }
-                        },
-                    )
-                    OrkaActionButton(
-                        text = "Back",
-                        emphasis = ActionEmphasis.TERTIARY,
-                        enabled = !state.isHandlingAction,
-                        onClick = viewModel::cancelReschedule,
-                    )
-                } else if (state.isPreparingReschedule) {
-                    Text(
-                        "Finding a better time...",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else if (state.isProcessingSplit) {
-                    // Same reasoning as Capture's analysing indicator: the model is warmed up at
-                    // app startup, but a genuine cold load (e.g. the process was only just started
-                    // to show this alarm) can still take real-device-observed minutes rather than
-                    // seconds — and this screen's BackHandler blocks back-press the whole time, so
-                    // a silent "Breaking this down..." with no elapsed context is worse here than
-                    // on Capture, not better.
-                    var elapsedSeconds by remember { mutableIntStateOf(0) }
-                    LaunchedEffect(state.isProcessingSplit) {
-                        elapsedSeconds = 0
-                        while (true) {
-                            delay(1_000)
-                            elapsedSeconds++
-                        }
-                    }
-                    Text(
-                        text = if (elapsedSeconds < 5) {
-                            "Breaking this down..."
-                        } else {
-                            "Breaking this down... the on-device model can take a couple of " +
-                                "minutes the first time it loads (${elapsedSeconds}s so far)."
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    state.actions.forEach { action ->
-                        OrkaActionButton(
-                            text = action.label,
-                            emphasis = action.emphasis,
-                            enabled = !state.isHandlingAction,
-                            onClick = {
-                                if (action.requiresInput) {
-                                    viewModel.proposeReschedule()
-                                } else {
-                                    viewModel.handleAction(action.type, onComplete = onHandled)
-                                }
-                            },
-                        )
-                    }
-                }
+                if (task == null) Text("Loading...", style = MaterialTheme.typography.bodyLarge) else AlarmMessage(task, now)
+                AlarmActions(state, viewModel, onHandled)
             }
         }
+    }
+}
+
+private val Task.anchor: Instant
+    get() = if (primitiveType == PrimitiveType.EVENT) eventStartTime ?: deadline else deadline
+
+@Composable
+private fun AlarmMessage(task: Task, now: Instant) {
+    val left = Duration.between(now, task.anchor)
+    Column {
+        Text(
+            shortDuration(left),
+            style = MaterialTheme.typography.displayLarge.copy(fontSize = 104.sp, lineHeight = 108.sp),
+        )
+        if (left.isNegative) {
+            Text(
+                "late",
+                Modifier
+                    .background(OrkaFlare, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.headlineMedium,
+                color = OrkaAbyss,
+            )
+        } else {
+            val isEvent = task.primitiveType == PrimitiveType.EVENT
+            Text(
+                if (isEvent) "Starts at ${TimeFormatter.formatTime(task.anchor)}" else "Due ${TimeFormatter.formatInstant(task.anchor)}",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        Spacer(Modifier.height(OrkaSpacing.lg))
+        Text(
+            task.title,
+            style = MaterialTheme.typography.displaySmall,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private enum class ActionPanel { CHOICES, FINDING_TIME, PROPOSAL, SPLITTING }
+
+@Composable
+private fun AlarmActions(state: AlarmUiState, viewModel: AlarmViewModel, onHandled: () -> Unit) {
+    val panel = when {
+        state.isProcessingSplit -> ActionPanel.SPLITTING
+        state.rescheduleProposal != null -> ActionPanel.PROPOSAL
+        state.isPreparingReschedule -> ActionPanel.FINDING_TIME
+        else -> ActionPanel.CHOICES
+    }
+    AnimatedContent(
+        targetState = panel,
+        transitionSpec = { (fadeIn(tween(220, 90)) + slideInVertically(tween(260)) { it / 8 }) togetherWith fadeOut(tween(90)) },
+        contentAlignment = Alignment.BottomCenter,
+        label = "alarm actions",
+    ) { shown ->
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(OrkaSpacing.sm)) {
+            when (shown) {
+                ActionPanel.CHOICES -> AlarmChoices(state, viewModel, onHandled)
+                ActionPanel.FINDING_TIME -> Text("Finding a time...", style = MaterialTheme.typography.headlineSmall)
+                ActionPanel.PROPOSAL -> RescheduleChoices(state, viewModel, onHandled)
+                ActionPanel.SPLITTING -> SplitProgress()
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlarmChoices(state: AlarmUiState, viewModel: AlarmViewModel, onHandled: () -> Unit) {
+    val button: @Composable (AlarmActionOption, Modifier) -> Unit = { action, modifier ->
+        OrkaActionButton(
+            text = action.label,
+            emphasis = action.emphasis,
+            modifier = modifier,
+            enabled = !state.isHandlingAction,
+            onWater = true,
+            onClick = {
+                if (action.requiresInput) viewModel.proposeReschedule() else viewModel.handleAction(action.type, onComplete = onHandled)
+            },
+        )
+    }
+    // The primary action gets the full width; the rest pair up by weight so the choice reads as
+    // one big answer and a few smaller ones instead of a column of five equals.
+    val byEmphasis = state.actions.groupBy { it.emphasis }
+    byEmphasis[ActionEmphasis.PRIMARY].orEmpty().forEach { button(it, Modifier) }
+    (byEmphasis[ActionEmphasis.SECONDARY].orEmpty().chunked(2) + byEmphasis[ActionEmphasis.TERTIARY].orEmpty().chunked(2)).forEach { row ->
+        if (row.size == 2) {
+            OrkaButtonPair(first = { button(row[0], it) }, second = { button(row[1], it) })
+        } else {
+            button(row[0], Modifier)
+        }
+    }
+}
+
+@Composable
+private fun RescheduleChoices(state: AlarmUiState, viewModel: AlarmViewModel, onHandled: () -> Unit) {
+    val proposal = state.rescheduleProposal ?: return
+    val context = LocalContext.current
+    if (proposal.reason.isNotBlank()) Text(proposal.reason, style = MaterialTheme.typography.bodyLarge)
+    OrkaActionButton(
+        text = "Move to ${TimeFormatter.formatInstant(proposal.newDeadline)}",
+        emphasis = ActionEmphasis.PRIMARY,
+        enabled = !state.isHandlingAction,
+        onWater = true,
+        onClick = { viewModel.handleAction(InteractionType.RESCHEDULE, proposal.newDeadline, onHandled) },
+    )
+    OrkaActionButton(
+        text = "Pick a time",
+        emphasis = ActionEmphasis.SECONDARY,
+        enabled = !state.isHandlingAction,
+        onWater = true,
+        onClick = {
+            launchOrkaDateTimePicker(context, proposal.newDeadline.atZone(ZoneId.systemDefault())) { picked ->
+                if (picked.isAfter(Instant.now())) viewModel.handleAction(InteractionType.RESCHEDULE, picked, onHandled)
+            }
+        },
+    )
+    OrkaActionButton(
+        text = "Back",
+        emphasis = ActionEmphasis.TERTIARY,
+        enabled = !state.isHandlingAction,
+        onWater = true,
+        onClick = viewModel::cancelReschedule,
+    )
+}
+
+@Composable
+private fun SplitProgress() {
+    // The model is warmed up at app startup, but a cold load (e.g. the process only started to show
+    // this alarm) can take minutes, and back is blocked meanwhile, so say what is going on.
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000)
+            elapsedSeconds++
+        }
+    }
+    Text("Splitting...", style = MaterialTheme.typography.headlineSmall)
+    if (elapsedSeconds >= 5) {
+        Text(
+            "The first time can take a couple of minutes.",
+            style = MaterialTheme.typography.bodyLarge,
+        )
     }
 }

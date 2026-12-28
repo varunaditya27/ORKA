@@ -1,24 +1,42 @@
 package com.orka.feature.capture
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,9 +44,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -38,18 +67,30 @@ import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
 import com.orka.core.common.UrgencyCalculator
 import com.orka.core.common.displayName
+import com.orka.core.designsystem.OnWater
+import com.orka.core.designsystem.OrkaAbyss
 import com.orka.core.designsystem.OrkaActionButton
-import com.orka.core.designsystem.OrkaAmber
-import com.orka.core.designsystem.OrkaScreenContainer
-import com.orka.core.designsystem.OrkaScreenHeader
+import com.orka.core.designsystem.OrkaFlare
+import com.orka.core.designsystem.OrkaGlacier
+import com.orka.core.designsystem.OrkaGlint
+import com.orka.core.designsystem.OrkaIce
+import com.orka.core.designsystem.OrkaMist
+import com.orka.core.designsystem.OrkaRidge
+import com.orka.core.designsystem.OrkaShelf
+import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
+import com.orka.core.designsystem.OrkaUltra
+import com.orka.core.designsystem.OrkaUltraDeep
+import com.orka.core.designsystem.ReminderPoint
+import com.orka.core.designsystem.SwellShape
+import com.orka.core.designsystem.TaskFacts
+import com.orka.core.designsystem.Waterline
 import com.orka.core.designsystem.launchOrkaDateTimePicker
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.BehaviorProfileRepository
 import com.orka.core.model.ClarificationReason
 import com.orka.core.model.PrimitiveType
 import com.orka.core.model.ReminderEvent
-import com.orka.core.model.SchedulerMode
 import com.orka.core.model.SchedulingContext
 import com.orka.core.model.Task
 import com.orka.core.model.TaskClarificationAdvisor
@@ -79,7 +120,7 @@ import kotlinx.coroutines.launch
 private const val MAX_INPUT_LENGTH = 500
 private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
 private val PREVIEW_TIME_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, d MMM · h:mm a", Locale.ENGLISH)
+    DateTimeFormatter.ofPattern("EEE, d MMM 'at' h:mm a", Locale.ENGLISH)
 private val DAY_TOKEN_REGEX =
     Regex("""\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""", RegexOption.IGNORE_CASE)
 private val TIME_TOKEN_REGEX = Regex("""\b(\d{1,2})(?::(\d{2}))?\b""")
@@ -325,8 +366,6 @@ class CaptureViewModel @Inject constructor(
         viewModelScope.launch {
             val profile = behaviorProfileRepository.getProfile()
             val createdTasks = mutableListOf<Task>()
-            var schedulerMode = SchedulerMode.RULE_BASED
-            var removedReminderCount = 0
 
             drafts.forEachIndexed { index, draft ->
                 val deadline = draft.deadline ?: return@forEachIndexed
@@ -370,21 +409,11 @@ class CaptureViewModel @Inject constructor(
                 } else {
                     stillAhead.map { it.copy(taskId = savedTask.id) }
                 }
-                reminders.firstOrNull()?.let { schedulerMode = it.schedulerMode }
-                removedReminderCount += previewed.size - kept.size
                 schedulerOrchestrator.persistSchedule(savedTask.id, reminders)
             }
 
             savedStateHandle[KEY_INPUT] = ""
-            _uiState.value = CaptureUiState(
-                createdTaskId = createdTasks.firstOrNull()?.id,
-                infoMessage = when {
-                    removedReminderCount > 0 -> "Saved task and skipped $removedReminderCount reminder${if (removedReminderCount == 1) "" else "s"}."
-                    createdTasks.size > 1 -> "Created linked event and prep task."
-                    schedulerMode == SchedulerMode.RULE_BASED -> null
-                    else -> "Schedule tuned using ${schedulerMode.name.lowercase()} mode."
-                },
-            )
+            _uiState.value = CaptureUiState(createdTaskId = createdTasks.firstOrNull()?.id)
         }
     }
 
@@ -443,17 +472,6 @@ private fun reminderPreviewKey(draftIndex: Int, reminder: ReminderEvent): String
     return "$draftIndex|${reminder.minutesBeforeAnchor ?: Long.MIN_VALUE}|${reminder.reminderLabel ?: ""}|$minuteBucket"
 }
 
-private fun formatDeadline(instant: Instant?): String =
-    instant?.atZone(IST_ZONE)?.format(PREVIEW_TIME_FORMATTER) ?: "Not detected"
-
-private fun formatReminderPreview(reminder: ReminderEvent): String {
-    val localLabel = reminder.scheduledTime.atZone(IST_ZONE).format(PREVIEW_TIME_FORMATTER)
-    val beforeAnchor = reminder.minutesBeforeAnchor?.let {
-        " · ${TimeFormatter.humanizeDuration(Duration.ofMinutes(it))} before"
-    }.orEmpty()
-    return "$localLabel$beforeAnchor"
-}
-
 private fun toFutureOrTomorrow(candidate: ZonedDateTime, now: ZonedDateTime): ZonedDateTime {
     return if (candidate.isAfter(now)) candidate else candidate.plusDays(1)
 }
@@ -487,19 +505,13 @@ private fun draftTabLabel(draft: TaskDraft, linkedMode: Boolean): String {
     }
 }
 
-private fun clarificationQuestion(reason: ClarificationReason, draft: TaskDraft): String {
-    return when (reason) {
-        ClarificationReason.NO_DEADLINE_DETECTED -> "When does this need to happen?"
-        ClarificationReason.VAGUE_TEMPORAL_EXPRESSION -> {
-            val token = draft.temporalExpressionRaw ?: "that phrase"
-            "When exactly? ‘$token’ isn't specific enough to schedule."
-        }
-        ClarificationReason.AMBIGUOUS_DAY_REFERENCE -> "Which date did you mean?"
-        ClarificationReason.MORNING_PASSED ->
-            "The ${draft.temporalExpressionRaw ?: "morning"} has already passed. What should ORKA schedule instead?"
-        ClarificationReason.AMBIGUOUS_AM_PM -> "Is that time AM or PM?"
-        ClarificationReason.DATE_IN_PAST -> "That time has already passed — should ORKA move it to tomorrow?"
-    }
+private fun clarificationQuestion(reason: ClarificationReason, draft: TaskDraft): String = when (reason) {
+    ClarificationReason.NO_DEADLINE_DETECTED -> "By when?"
+    ClarificationReason.VAGUE_TEMPORAL_EXPRESSION -> "When exactly?"
+    ClarificationReason.AMBIGUOUS_DAY_REFERENCE -> "Which day?"
+    ClarificationReason.MORNING_PASSED -> "This ${draft.temporalExpressionRaw ?: "morning"} is over. When instead?"
+    ClarificationReason.AMBIGUOUS_AM_PM -> "Morning or evening?"
+    ClarificationReason.DATE_IN_PAST -> "That time has passed. When instead?"
 }
 
 @Composable
@@ -508,27 +520,17 @@ private fun ClarificationChoiceCard(
     subtitle: String? = null,
     onClick: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier
+    Column(
+        Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            .clip(RoundedCornerShape(16.dp))
+            .background(OrkaRidge)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = OrkaSpacing.md, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            subtitle?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = OrkaMist) }
     }
 }
 
@@ -547,18 +549,18 @@ private fun ClarificationSheet(
 
     // Always dismissable, back to editing the text: swiping hides the sheet whatever the callback
     // does, so ignoring it left an invisible sheet that swallowed every touch.
-    ModalBottomSheet(onDismissRequest = onCancel) {
+    ModalBottomSheet(onDismissRequest = onCancel, containerColor = OrkaShelf, contentColor = OrkaIce) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = OrkaSpacing.edge)
+                .padding(bottom = OrkaSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(draft.rawInput, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 text = clarificationQuestion(reason, draft),
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineLarge,
             )
 
             when (reason) {
@@ -568,7 +570,7 @@ private fun ClarificationSheet(
                     smartSuggestion?.let { suggested ->
                         ClarificationChoiceCard(
                             title = suggested.atZone(IST_ZONE).format(PREVIEW_TIME_FORMATTER),
-                            subtitle = "Suggested for this task",
+                            subtitle = "Suggested",
                         ) {
                             onApply(suggested)
                         }
@@ -578,16 +580,14 @@ private fun ClarificationSheet(
                     val thisEvening = nowIst.with(LocalTime.of(18, 0))
                     if (thisEvening.isAfter(nowIst.plusMinutes(10))) {
                         ClarificationChoiceCard(
-                            title = "Today · 6:00 PM",
-                            subtitle = "Quick schedule",
+                            title = "Today at 6:00 PM",
                         ) {
                             onApply(thisEvening.toInstant())
                         }
                     }
 
                     ClarificationChoiceCard(
-                        title = "Tomorrow · 9:00 AM",
-                        subtitle = "Morning default",
+                        title = "Tomorrow at 9:00 AM",
                     ) {
                         onApply(nowIst.plusDays(1).with(LocalTime.of(9, 0)).toInstant())
                     }
@@ -598,15 +598,16 @@ private fun ClarificationSheet(
                         .let { if (it.isAfter(nowIst)) it else it.plusWeeks(1) }
 
                     ClarificationChoiceCard(
-                        title = "This week end",
+                        title = "End of this week",
                         subtitle = weekEnd.format(PREVIEW_TIME_FORMATTER),
                     ) {
                         onApply(weekEnd.toInstant())
                     }
 
                     OrkaActionButton(
-                        text = "Pick date & time",
-                        emphasis = ActionEmphasis.PRIMARY,
+                        text = "Pick a time",
+                        emphasis = ActionEmphasis.SECONDARY,
+                        onWater = true,
                     ) {
                         launchOrkaDateTimePicker(
                             context = context,
@@ -633,8 +634,9 @@ private fun ClarificationSheet(
                     }
 
                     OrkaActionButton(
-                        text = "Pick date & time",
+                        text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
+                        onWater = true,
                     ) {
                         launchOrkaDateTimePicker(
                             context = context,
@@ -669,8 +671,9 @@ private fun ClarificationSheet(
                     }
 
                     OrkaActionButton(
-                        text = "Pick date & time",
+                        text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
+                        onWater = true,
                     ) {
                         launchOrkaDateTimePicker(
                             context = context,
@@ -711,8 +714,9 @@ private fun ClarificationSheet(
                     }
 
                     OrkaActionButton(
-                        text = "Pick date & time",
+                        text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
+                        onWater = true,
                     ) {
                         launchOrkaDateTimePicker(
                             context = context,
@@ -735,6 +739,7 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a different date",
                         emphasis = ActionEmphasis.SECONDARY,
+                        onWater = true,
                     ) {
                         launchOrkaDateTimePicker(
                             context = context,
@@ -746,7 +751,7 @@ private fun ClarificationSheet(
             }
 
             OrkaActionButton(
-                text = "Edit the text instead",
+                text = "Back",
                 emphasis = ActionEmphasis.TERTIARY,
                 onClick = onCancel,
             )
@@ -770,250 +775,274 @@ fun CaptureRoute(
     }
 
     val primaryDraft = state.draft
-    val draftsToRender = state.linkedDrafts.ifEmpty { listOfNotNull(state.draft) }
-    val selectedDraftIndex = state.selectedDraftIndex.coerceIn(0, (draftsToRender.lastIndex).coerceAtLeast(0))
-    val selectedDraft = draftsToRender.getOrNull(selectedDraftIndex)
-    val selectedPreviewReminders = state.reminderPreviews.getOrNull(selectedDraftIndex).orEmpty()
+    val drafts = state.linkedDrafts.ifEmpty { listOfNotNull(primaryDraft) }
+    val clarificationReason = primaryDraft?.clarificationReason
+    val asking = primaryDraft?.clarificationNeeded == true && clarificationReason != null
+    val confirming = drafts.isNotEmpty() && !asking
 
-    OrkaSurface {
-        OrkaScreenContainer(
-            modifier = modifier.verticalScroll(rememberScrollState()),
-        ) {
-            OrkaScreenHeader("Capture")
-            Text(
-                "Describe the task the way you naturally think about it. ORKA will extract the schedule and ask for confirmation before anything is locked in.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    if (asking && primaryDraft != null && clarificationReason != null) {
+        ClarificationSheet(
+            reason = clarificationReason,
+            draft = primaryDraft,
+            smartSuggestion = state.smartClarificationInstant,
+            onApply = viewModel::applyClarification,
+            onCancel = viewModel::dismissDraft,
+        )
+    }
+
+    OrkaSurface(modifier) {
+        Box {
+            // Barely there while writing; comes up and moves while ORKA reads the sentence.
+            Waterline(
+                level = when {
+                    state.isAnalyzing -> 0.5f
+                    confirming -> 0f
+                    else -> 0.13f
+                },
+                flowing = state.isAnalyzing,
             )
-            OutlinedTextField(
-                modifier = Modifier.fillMaxWidth(),
+            AnimatedContent(
+                targetState = confirming,
+                transitionSpec = {
+                    val direction = if (targetState) 1 else -1
+                    (fadeIn(tween(260, 90)) + slideInVertically(tween(320)) { direction * it / 10 }) togetherWith fadeOut(tween(90))
+                },
+                label = "capture step",
+            ) { showConfirmation ->
+                if (showConfirmation) Confirmation(state, drafts, viewModel) else Composer(state, viewModel)
+            }
+        }
+    }
+}
+
+private val EXAMPLES = listOf(
+    "Submit the DBMS assignment by Friday 5pm",
+    "Study for the OS exam on Monday at 10am",
+    "Call the bank tomorrow morning",
+)
+
+@Composable
+private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .imePadding()
+            .padding(horizontal = OrkaSpacing.edge),
+    ) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(top = OrkaSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(OrkaSpacing.md),
+        ) {
+            BasicTextField(
                 value = state.input,
                 onValueChange = viewModel::updateInput,
-                label = { Text("What needs to be done?") },
-                minLines = 3,
-                supportingText = { Text("${state.input.length}/$MAX_INPUT_LENGTH") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp)
+                    .semantics { contentDescription = "What needs to be done?" },
+                textStyle = MaterialTheme.typography.displaySmall.copy(color = OrkaIce),
+                cursorBrush = SolidColor(OrkaGlint),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                decorationBox = { field ->
+                    if (state.input.isEmpty()) {
+                        Text("What needs to be done, and by when?", style = MaterialTheme.typography.displaySmall, color = OrkaMist)
+                    }
+                    field()
+                },
             )
+            // Only worth knowing when it is about to matter.
+            if (state.input.length > MAX_INPUT_LENGTH - 100) {
+                Text("${MAX_INPUT_LENGTH - state.input.length} characters left", style = MaterialTheme.typography.bodyMedium, color = OrkaMist)
+            }
+            state.errorMessage?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = OrkaFlare) }
+            state.infoMessage?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = OrkaGlacier) }
+
+            AnimatedVisibility(state.input.isEmpty(), enter = fadeIn(), exit = fadeOut(tween(90))) {
+                Column {
+                    EXAMPLES.forEach { example ->
+                        Text(
+                            example,
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) { viewModel.updateInput(example) }
+                                .padding(vertical = 13.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = OrkaGlacier,
+                        )
+                    }
+                }
+            }
+        }
+        if (state.isAnalyzing) {
+            ThinkingNote(Modifier.padding(vertical = OrkaSpacing.lg))
+        } else {
             OrkaActionButton(
-                text = if (state.isAnalyzing) "Analysing..." else "Analyse",
-                emphasis = com.orka.core.model.ActionEmphasis.PRIMARY,
-                enabled = !state.isAnalyzing,
+                text = "Next",
+                emphasis = ActionEmphasis.PRIMARY,
+                modifier = Modifier.padding(vertical = OrkaSpacing.md),
+                enabled = state.input.isNotBlank(),
+                onWater = true,
                 onClick = viewModel::analyse,
             )
+        }
+    }
+}
 
-            if (state.isAnalyzing) {
-                // The on-device model is warmed up proactively at app startup, but the first
-                // capture shortly after launch (or after a long time away) can still hit a cold
-                // model load, which real-device testing showed can take minutes rather than
-                // seconds — without this, the button just sits on "Analysing..." with nothing to
-                // tell the user it hasn't frozen. Ticks locally rather than needing the ViewModel
-                // to track wall-clock time itself.
-                var elapsedSeconds by remember { mutableIntStateOf(0) }
-                LaunchedEffect(state.isAnalyzing) {
-                    elapsedSeconds = 0
-                    while (true) {
-                        delay(1_000)
-                        elapsedSeconds++
+/**
+ * The model is warmed up at app start, but a capture soon after launch can still meet a cold load
+ * of several minutes, so the wait has to account for itself.
+ */
+@Composable
+private fun ThinkingNote(modifier: Modifier = Modifier) {
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000)
+            elapsedSeconds++
+        }
+    }
+    OnWater {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(OrkaSpacing.xs)) {
+            Text("Reading...", style = MaterialTheme.typography.headlineSmall)
+            if (elapsedSeconds >= 8) {
+                Text(
+                    "The first time can take a couple of minutes.",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewModel: CaptureViewModel) {
+    // Still composed while it animates out after saving, when there is no draft left to show.
+    val index = state.selectedDraftIndex.coerceIn(0, drafts.lastIndex.coerceAtLeast(0))
+    val draft = drafts.getOrNull(index) ?: return
+    val reminders = state.reminderPreviews.getOrNull(index).orEmpty()
+    val haptics = LocalHapticFeedback.current
+
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(OrkaUltraDeep, OrkaUltra)), SwellShape)
+                    .statusBarsPadding()
+                    .padding(horizontal = OrkaSpacing.edge)
+                    .padding(top = OrkaSpacing.lg, bottom = OrkaSpacing.xl + OrkaSpacing.sm),
+            ) {
+                OnWater {
+                    if (drafts.size > 1) {
+                        DraftSwitch(drafts, index, viewModel::selectDraft)
+                        Spacer(Modifier.height(OrkaSpacing.lg))
                     }
-                }
-                Text(
-                    text = when {
-                        elapsedSeconds < 5 -> "Thinking…"
-                        elapsedSeconds < 20 -> "Still thinking… (${elapsedSeconds}s)"
-                        else -> "Still working — the on-device model can take a couple of minutes " +
-                            "the first time it loads (${elapsedSeconds}s so far)."
-                    },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            state.warningMessage?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            state.errorMessage?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            state.infoMessage?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-
-            val clarificationReason = primaryDraft?.clarificationReason
-            if (primaryDraft?.clarificationNeeded == true && clarificationReason != null) {
-                ClarificationSheet(
-                    reason = clarificationReason,
-                    draft = primaryDraft,
-                    smartSuggestion = state.smartClarificationInstant,
-                    onApply = viewModel::applyClarification,
-                    onCancel = viewModel::dismissDraft,
-                )
-            }
-
-            // Nothing to confirm while the sheet above is still asking for the time.
-            if (selectedDraft != null && primaryDraft?.clarificationNeeded != true) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Text(draft.title, style = MaterialTheme.typography.headlineLarge)
+                    Spacer(Modifier.height(OrkaSpacing.md))
+                    val at = if (draft.primitiveType == PrimitiveType.TASK) draft.deadline else draft.eventStartTime ?: draft.deadline
+                    at?.let {
+                        Text(TimeFormatter.formatDay(it), style = MaterialTheme.typography.displayMedium)
                         Text(
-                            if (draftsToRender.size > 1) "Confirm linked entries" else "Confirm task",
+                            (if (draft.primitiveType == PrimitiveType.TASK) "due at " else "starts at ") + TimeFormatter.formatTime(it),
                             style = MaterialTheme.typography.headlineMedium,
                         )
-
-                        if (draftsToRender.size > 1) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                draftsToRender.forEachIndexed { index, draft ->
-                                    FilterChip(
-                                        selected = index == selectedDraftIndex,
-                                        onClick = { viewModel.selectDraft(index) },
-                                        label = {
-                                            Text(draftTabLabel(draft, linkedMode = true))
-                                        },
-                                    )
-                                }
-                            }
+                    }
+                    if ("deadline" in draft.lowConfidenceFields) {
+                        Spacer(Modifier.height(OrkaSpacing.md))
+                        Row(horizontalArrangement = Arrangement.spacedBy(OrkaSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Visibility, contentDescription = null, tint = OrkaGlint, modifier = Modifier.size(20.dp))
+                            Text("Is this time right?", style = MaterialTheme.typography.titleSmall)
                         }
-
-                        val deadlineNeedsAttention = "deadline" in selectedDraft.lowConfidenceFields
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (deadlineNeedsAttention) {
-                                        OrkaAmber.copy(alpha = 0.12f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surface
-                                    },
-                                )
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                "Type: ${selectedDraft.primitiveType.displayName()}",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Text("Title: ${selectedDraft.title}", style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                "Category: ${selectedDraft.category.displayName()}",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Text(
-                                "Effort: ${selectedDraft.estimatedEffortMinutes} min",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Text(
-                                "Deadline confidence: ${(selectedDraft.deadlineConfidence * 100).toInt()}%",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            if (selectedDraft.primitiveType != PrimitiveType.TASK) {
-                                Text(
-                                    "Event profile: ${selectedDraft.preEventProfile?.displayName() ?: "Meeting"}",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                                // titleMedium (JetBrains Mono) matches how TaskDetailScreen and
-                                // OrkaTaskCard render deadline/time text elsewhere in the app.
-                                Text(
-                                    "Event time: ${formatDeadline(selectedDraft.eventStartTime)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                            }
-                            Text(
-                                text = "Deadline: ${formatDeadline(selectedDraft.deadline)}",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                        }
-
-                        if (selectedPreviewReminders.isNotEmpty()) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                            Text("Reminder schedule preview", style = MaterialTheme.typography.titleMedium)
-                            selectedPreviewReminders.forEach { reminder ->
-                                val reminderKey = reminderPreviewKey(selectedDraftIndex, reminder)
-                                val removed = reminderKey in state.dismissedReminderKeys
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            if (removed) {
-                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                                            } else {
-                                                MaterialTheme.colorScheme.surface
-                                            },
-                                        )
-                                        .clickable {
-                                            viewModel.toggleReminderSuppression(selectedDraftIndex, reminder)
-                                        }
-                                        .padding(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = reminder.reminderLabel
-                                            ?: "Reminder ${reminder.sequenceNumber}",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        textDecoration = if (removed) {
-                                            TextDecoration.LineThrough
-                                        } else {
-                                            TextDecoration.None
-                                        },
-                                    )
-                                    Text(
-                                        text = formatReminderPreview(reminder),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textDecoration = if (removed) {
-                                            TextDecoration.LineThrough
-                                        } else {
-                                            TextDecoration.None
-                                        },
-                                    )
-                                    Text(
-                                        text = if (removed) {
-                                            "Removed — tap to restore"
-                                        } else {
-                                            "Tap to remove from schedule"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-
-                        OrkaActionButton(
-                            text = if (state.isConfirming) "Saving..." else "Confirm",
-                            emphasis = ActionEmphasis.PRIMARY,
-                            enabled = !state.isConfirming,
-                            onClick = viewModel::confirmDraft,
-                        )
-                        OrkaActionButton(
-                            text = "Re-enter",
-                            enabled = !state.isConfirming,
-                            emphasis = ActionEmphasis.TERTIARY,
-                            onClick = viewModel::dismissDraft,
-                        )
                     }
                 }
             }
+
+            TaskFacts(
+                draft.category,
+                draft.estimatedEffortMinutes,
+                Modifier.padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.sm),
+                kind = (draft.preEventProfile?.displayName() ?: "Meeting").takeIf { draft.primitiveType != PrimitiveType.TASK },
+            )
+
+            if (reminders.isNotEmpty()) {
+                Column(Modifier.padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.md, bottom = OrkaSpacing.sm)) {
+                    Text("Reminders", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+                }
+                reminders.forEachIndexed { position, reminder ->
+                    val kept = reminderPreviewKey(index, reminder) !in state.dismissedReminderKeys
+                    ReminderPoint(
+                        title = TimeFormatter.formatInstant(reminder.scheduledTime),
+                        detail = reminder.minutesBeforeAnchor
+                            ?.let { "${TimeFormatter.humanizeDuration(Duration.ofMinutes(it))} before" },
+                        isFirst = position == 0,
+                        isLast = position == reminders.lastIndex,
+                        modifier = Modifier.padding(horizontal = OrkaSpacing.md),
+                        enabled = kept,
+                        onToggle = {
+                            haptics.performHapticFeedback(if (kept) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                            viewModel.toggleReminderSuppression(index, reminder)
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(OrkaSpacing.md))
+        }
+
+        Column(Modifier.padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.sm, bottom = OrkaSpacing.sm)) {
+            state.errorMessage?.let {
+                Text(it, Modifier.padding(bottom = OrkaSpacing.sm), style = MaterialTheme.typography.bodyLarge, color = OrkaFlare)
+            }
+            OrkaActionButton(
+                text = when {
+                    state.isConfirming -> "Saving..."
+                    drafts.size > 1 -> "Save both"
+                    else -> "Save task"
+                },
+                emphasis = ActionEmphasis.PRIMARY,
+                enabled = !state.isConfirming,
+                onClick = viewModel::confirmDraft,
+            )
+            OrkaActionButton(
+                text = "Edit",
+                emphasis = ActionEmphasis.TERTIARY,
+                enabled = !state.isConfirming,
+                onClick = viewModel::dismissDraft,
+            )
+        }
+    }
+}
+
+/** Preparation and the event it is for are saved together but read one at a time. */
+@Composable
+private fun DraftSwitch(drafts: List<TaskDraft>, selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        Modifier
+            .background(OrkaAbyss.copy(alpha = 0.38f), RoundedCornerShape(14.dp))
+            .padding(4.dp)
+            .selectableGroup(),
+    ) {
+        drafts.forEachIndexed { index, draft ->
+            val isSelected = index == selected
+            val fill by animateColorAsState(if (isSelected) OrkaIce else Color.Transparent, label = "segment")
+            Text(
+                draftTabLabel(draft, linkedMode = true),
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(fill)
+                    .selectable(isSelected, role = Role.Tab) { onSelect(index) }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                style = MaterialTheme.typography.titleSmall,
+                color = if (isSelected) OrkaUltraDeep else OrkaIce,
+            )
         }
     }
 }

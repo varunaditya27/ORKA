@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/orka_mark"
+    android:drawable="@drawable/orka_splash_mark"
     android:insetBottom="72dp"
     android:insetLeft="72dp"
     android:insetRight="72dp"

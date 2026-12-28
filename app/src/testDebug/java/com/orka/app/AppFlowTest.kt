@@ -10,12 +10,14 @@ import android.graphics.Color
 import android.os.PowerManager
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
@@ -125,12 +127,12 @@ class AppFlowTest {
     }
 
     private fun captureTask(text: String) {
-        waitFor("Analyse")
+        waitFor("Next")
         compose.onNode(hasSetTextAction()).performTextInput(text)
-        compose.onNodeWithText("Analyse").performScrollTo().performClick()
-        waitFor("Confirm")
-        compose.onNodeWithText("Confirm").performScrollTo().performClick()
-        waitFor("Upcoming reminders")
+        compose.onNodeWithText("Next").performClick()
+        waitFor("Save task")
+        compose.onNodeWithText("Save task").performClick()
+        waitFor("Suggest a time")
     }
 
     @Test
@@ -139,8 +141,8 @@ class AppFlowTest {
         captureTask("Submit form by tomorrow 5pm")
         scenario!!.onActivity { (it as MainActivity).onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
-        waitFor("Analyse")
-        assertThat(exists("Upcoming reminders")).isFalse()
+        waitFor("Next")
+        assertThat(exists("Suggest a time")).isFalse()
     }
 
     @Test
@@ -149,7 +151,7 @@ class AppFlowTest {
         captureTask("Submit form by tomorrow 5pm")
         compose.onNodeWithText("Capture").performClick()
         compose.waitForIdle()
-        waitFor("Analyse")
+        waitFor("Next")
     }
 
     @Test
@@ -160,8 +162,8 @@ class AppFlowTest {
         assertThat(shadowOf(notifications).size()).isEqualTo(1)
 
         openMain(reminder.id)
-        waitFor("Mark Done")
-        compose.onNodeWithText("Mark Done").performClick()
+        waitFor("Mark done")
+        compose.onNodeWithText("Mark done").performClick()
         waitUntil("completion") { runBlocking { graph.tasks().getTask(task.id)?.completedAt != null } }
         waitUntil("the notification to go", 5_000) { shadowOf(notifications).size() == 0 }
     }
@@ -178,8 +180,8 @@ class AppFlowTest {
         val reminder = seedReminder(task, Instant.now().minusSeconds(60))
         runBlocking { graph.tasks().markReminderDelivered(reminder.id, Instant.now()) }
         openMain(reminder.id)
-        waitFor("Upcoming reminders")
-        waitFor("No reminders scheduled.")
+        waitFor("Suggest a time")
+        waitFor("None left")
     }
 
     @Test
@@ -209,35 +211,39 @@ class AppFlowTest {
     @Test
     fun grantingAPermissionShowsUpAfterRefresh() {
         openMain()
-        waitFor("Analyse")
-        compose.onNodeWithText("Diagnostics").performClick()
-        waitFor("Alarm capability checks")
+        waitFor("Next")
+        compose.onNodeWithText("Settings").performClick()
+        waitFor("Alarm check")
+        compose.onNodeWithText("Alarm check").performClick()
+        waitFor("Run in background")
         // Let the first real snapshot replace the placeholder one.
         repeat(20) { ShadowLooper.idleMainLooper(); compose.waitForIdle(); Thread.sleep(50) }
-        val before = compose.onAllNodesWithText("Action needed").fetchSemanticsNodes().size
+        val before = compose.onAllNodesWithContentDescription("Off").fetchSemanticsNodes().size
         shadowOf(context.getSystemService(PowerManager::class.java)).setIgnoringBatteryOptimizations(context.packageName, true)
-        compose.onNodeWithText("Refresh").performScrollTo().performClick()
-        waitUntil("the battery check to turn OK", 5_000) {
-            compose.onAllNodesWithText("Action needed").fetchSemanticsNodes().size == before - 1
+        // Coming back from system settings.
+        scenario!!.moveToState(Lifecycle.State.STARTED)
+        scenario!!.moveToState(Lifecycle.State.RESUMED)
+        waitUntil("the background check to turn on", 5_000) {
+            compose.onAllNodesWithContentDescription("Off").fetchSemanticsNodes().size == before - 1
         }
     }
 
     @Test
     fun anUnclearTaskCanBeResolvedOrAbandoned() {
         openMain()
-        waitFor("Analyse")
+        waitFor("Next")
         compose.onNode(hasSetTextAction()).performTextInput("pay the hostel bill")
-        compose.onNodeWithText("Analyse").performScrollTo().performClick()
-        waitFor("When does this need to happen?", substring = true)
-        compose.onNodeWithText("Edit the text instead").performScrollTo().performClick()
-        waitUntil("the sheet to close") { !exists("Edit the text instead") }
+        compose.onNodeWithText("Next").performClick()
+        waitFor("By when?", substring = true)
+        compose.onNodeWithText("Back").performScrollTo().performClick()
+        waitUntil("the sheet to close") { !exists("Back") }
 
-        compose.onNodeWithText("Analyse").performScrollTo().performClick()
-        waitFor("Tomorrow · 9:00 AM")
-        compose.onNodeWithText("Tomorrow · 9:00 AM").performClick()
-        waitFor("Confirm")
-        compose.onNodeWithText("Confirm").performScrollTo().performClick()
-        waitFor("Upcoming reminders")
+        compose.onNodeWithText("Next").performClick()
+        waitFor("Tomorrow at 9:00 AM")
+        compose.onNodeWithText("Tomorrow at 9:00 AM").performClick()
+        waitFor("Save task")
+        compose.onNodeWithText("Save task").performClick()
+        waitFor("Suggest a time")
     }
 
     @Test
