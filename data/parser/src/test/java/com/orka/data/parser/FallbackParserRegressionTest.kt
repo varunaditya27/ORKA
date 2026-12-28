@@ -1,6 +1,5 @@
 package com.orka.data.parser
 
-import android.content.Context
 import com.google.common.truth.Truth.assertThat
 import com.orka.core.model.ClarificationReason
 import com.orka.core.model.ModelAvailability
@@ -18,14 +17,13 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
-import org.mockito.Mockito.mock
 
 /** Each case here is an input the regex parser used to resolve to the wrong time, type, or a crash. */
 class FallbackParserRegressionTest {
     private val ist = ZoneId.of("Asia/Kolkata")
     private val parser = DefaultTaskParser(
-        mock(Context::class.java),
         FakeModelInstaller(ModelInstallState(ModelAvailability.NOT_INSTALLED)),
+        LanguageModel(FakeModel()),
     )
 
     // Monday 30 March 2026, 10:00 IST unless a test says otherwise.

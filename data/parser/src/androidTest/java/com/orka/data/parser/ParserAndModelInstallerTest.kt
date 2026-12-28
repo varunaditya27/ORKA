@@ -1,5 +1,6 @@
 package com.orka.data.parser
 
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.truth.Truth.assertThat
@@ -18,6 +19,8 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ParserAndModelInstallerTest {
+    private val model = LanguageModel(LiteRtModelLoader(ApplicationProvider.getApplicationContext()))
+
     private fun modelFile(context: android.content.Context): File =
         File(context.filesDir, "model/gemma-4-E4B-it.litertlm")
 
@@ -25,7 +28,7 @@ class ParserAndModelInstallerTest {
     fun parseFallsBackWhenModelIsMissing() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         modelFile(context).delete()
-        val parser = DefaultTaskParser(context, CompanionKitModelInstaller(context))
+        val parser = DefaultTaskParser(CompanionKitModelInstaller(context, model), model)
 
         val result = parser.parse(
             rawInput = "Prepare presentation by tomorrow evening",
@@ -48,7 +51,7 @@ class ParserAndModelInstallerTest {
             parentFile?.mkdirs()
             writeBytes(byteArrayOf(9, 8, 7, 6))
         }
-        val parser = DefaultTaskParser(context, CompanionKitModelInstaller(context))
+        val parser = DefaultTaskParser(CompanionKitModelInstaller(context, model), model)
 
         val result = parser.parse(
             rawInput = "Prepare presentation by tomorrow evening",
@@ -67,7 +70,7 @@ class ParserAndModelInstallerTest {
     fun modelInstallerCopiesLocalCompanionKit() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = File(context.cacheDir, "gemma-test.litertlm").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
-        val installer = CompanionKitModelInstaller(context)
+        val installer = CompanionKitModelInstaller(context, model)
 
         val result = installer.installFromCompanionKit(source.absolutePath)
 
@@ -83,7 +86,7 @@ class ParserAndModelInstallerTest {
     @Test
     fun modelInstallerReportsFailureForMissingFile() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val installer = CompanionKitModelInstaller(context)
+        val installer = CompanionKitModelInstaller(context, model)
 
         val result = installer.installFromCompanionKit(File(context.cacheDir, "missing.litertlm").absolutePath)
 
@@ -96,7 +99,7 @@ class ParserAndModelInstallerTest {
         // is no longer bundled into the APK, so this is the expected out-of-the-box state.
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         modelFile(context).delete()
-        val installer = CompanionKitModelInstaller(context)
+        val installer = CompanionKitModelInstaller(context, model)
 
         val result = installer.installBundledModelIfAvailable()
 
@@ -106,7 +109,7 @@ class ParserAndModelInstallerTest {
     @Test
     fun meetingAtNinePmResolvesToTodayWhenFutureInIst() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val parser = DefaultTaskParser(context, CompanionKitModelInstaller(context))
+        val parser = DefaultTaskParser(CompanionKitModelInstaller(context, model), model)
         val zone = ZoneId.of("Asia/Kolkata")
         val now = ZonedDateTime.of(2026, 3, 30, 14, 35, 0, 0, zone)
 
@@ -125,7 +128,7 @@ class ParserAndModelInstallerTest {
     @Test
     fun meetingAtNinePmResolvesToTomorrowWhenPassedInIst() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val parser = DefaultTaskParser(context, CompanionKitModelInstaller(context))
+        val parser = DefaultTaskParser(CompanionKitModelInstaller(context, model), model)
         val zone = ZoneId.of("Asia/Kolkata")
         val now = ZonedDateTime.of(2026, 3, 30, 22, 0, 0, 0, zone)
 
@@ -143,7 +146,7 @@ class ParserAndModelInstallerTest {
     @Test
     fun thisFridayOnSaturdayTriggersAmbiguousDayClarification() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val parser = DefaultTaskParser(context, CompanionKitModelInstaller(context))
+        val parser = DefaultTaskParser(CompanionKitModelInstaller(context, model), model)
         val zone = ZoneId.of("Asia/Kolkata")
         val now = ZonedDateTime.of(2026, 4, 4, 9, 0, 0, 0, zone) // Saturday
 
@@ -160,7 +163,7 @@ class ParserAndModelInstallerTest {
     @Test
     fun pastTimeTodayTriggersDateInPastClarification() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val parser = DefaultTaskParser(context, CompanionKitModelInstaller(context))
+        val parser = DefaultTaskParser(CompanionKitModelInstaller(context, model), model)
         val zone = ZoneId.of("Asia/Kolkata")
         val now = ZonedDateTime.of(2026, 4, 2, 14, 35, 0, 0, zone)
 
@@ -176,7 +179,7 @@ class ParserAndModelInstallerTest {
     @Test
     fun vagueTemporalExpressionTriggersClarification() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val parser = DefaultTaskParser(context, CompanionKitModelInstaller(context))
+        val parser = DefaultTaskParser(CompanionKitModelInstaller(context, model), model)
         val zone = ZoneId.of("Asia/Kolkata")
         val now = ZonedDateTime.of(2026, 3, 30, 14, 35, 0, 0, zone)
 

@@ -8,12 +8,12 @@ import com.orka.core.model.TaskParseResult
 import com.orka.core.model.TaskParser
 import com.orka.core.testing.FakeAlarmRegistrar
 import com.orka.core.testing.FakeBehaviorProfileRepository
+import com.orka.core.testing.FakeRlTrainer
 import com.orka.core.testing.FakeSettingsRepository
 import com.orka.core.testing.FakeTaskClarificationAdvisor
 import com.orka.core.testing.FakeTaskDraftValidator
 import com.orka.core.testing.FakeTaskParser
 import com.orka.core.testing.FakeTaskRepository
-import com.orka.core.testing.FakeRlTrainer
 import com.orka.core.testing.MainDispatcherRule
 import com.orka.core.testing.TestFixtures
 import com.orka.data.scheduler.AdaptiveSchedulerPolicy
@@ -227,6 +227,9 @@ class CaptureViewModelTest {
                 delay(5_000)
                 return TestFixtures.taskParseResult(TestFixtures.taskDraft(rawInput = rawInput))
             }
+
+            override suspend fun parseQuickly(rawInput: String, context: ParserContext) =
+                TestFixtures.taskParseResult(TestFixtures.taskDraft(rawInput = "quick $rawInput"))
         }
         val setup = Setup(slowParser)
         setup.viewModel.updateInput("old text")
@@ -244,6 +247,8 @@ class CaptureViewModelTest {
         val setup = Setup(
             object : TaskParser {
                 override suspend fun parse(rawInput: String, context: ParserContext): TaskParseResult = error("boom")
+
+                override suspend fun parseQuickly(rawInput: String, context: ParserContext): TaskParseResult = error("boom")
             },
         )
         setup.viewModel.updateInput("anything")

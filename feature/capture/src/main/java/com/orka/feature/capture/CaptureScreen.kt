@@ -47,7 +47,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +86,7 @@ import com.orka.core.designsystem.OrkaInk
 import com.orka.core.designsystem.OrkaMist
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
+import com.orka.core.designsystem.OrkaWait
 import com.orka.core.designsystem.ReminderPoint
 import com.orka.core.designsystem.TaskFacts
 import com.orka.core.designsystem.TimeLight
@@ -99,6 +99,7 @@ import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.BehaviorProfileRepository
 import com.orka.core.model.ClarificationReason
+import com.orka.core.model.ParserContext
 import com.orka.core.model.PrimitiveType
 import com.orka.core.model.ReminderEvent
 import com.orka.core.model.SchedulingContext
@@ -108,6 +109,7 @@ import com.orka.core.model.TaskDraft
 import com.orka.core.model.TaskDraftValidator
 import com.orka.core.model.TaskParser
 import com.orka.core.model.TaskRepository
+import com.orka.core.model.isPreparationAndEvent
 import com.orka.data.scheduler.SchedulerOrchestrator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.DayOfWeek
@@ -122,7 +124,6 @@ import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -148,9 +149,16 @@ data class CaptureUiState(
     val errorMessage: String? = null,
     val infoMessage: String? = null,
     val createdTaskId: String? = null,
+    // Several separate tasks were saved: there is no single one to open.
+    val savedSeveral: Boolean = false,
     val smartClarificationInstant: Instant? = null,
     val userCorrectedFields: Set<String> = emptySet(),
-)
+) {
+    val drafts: List<TaskDraft> get() = linkedDrafts.ifEmpty { listOfNotNull(draft) }
+
+    /** The first draft whose time is still unknown. */
+    val openQuestion: TaskDraft? get() = drafts.firstOrNull { it.clarificationNeeded && it.clarificationReason != null }
+}
 
 @HiltViewModel
 class CaptureViewModel @Inject constructor(
@@ -166,6 +174,7 @@ class CaptureViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
 
     private var analyseJob: Job? = null
+    private var suggestionJob: Job? = null
 
     /** Navigation to the new task has happened; without this it would repeat on every return here. */
     fun onCreatedTaskOpened() {
@@ -181,6 +190,7 @@ class CaptureViewModel @Inject constructor(
         savedStateHandle[KEY_INPUT] = input
         // A result for text that has since changed must not land on top of the new text.
         analyseJob?.cancel()
+        suggestionJob?.cancel()
         _uiState.value = _uiState.value.copy(
             input = input,
             isAnalyzing = false,
@@ -198,7 +208,16 @@ class CaptureViewModel @Inject constructor(
         )
     }
 
-    fun analyse() {
+    /** Back to the text while it is still being read. */
+    fun stopReading() {
+        analyseJob?.cancel()
+        _uiState.value = _uiState.value.copy(isAnalyzing = false)
+    }
+
+    /** Takes the plain reading, which needs no model, over a better one later. */
+    fun readWithoutWaiting() = analyse(quickly = true)
+
+    fun analyse(quickly: Boolean = false) {
         val input = _uiState.value.input.trim()
         if (input.isBlank()) {
             _uiState.value = _uiState.value.copy(
@@ -217,7 +236,7 @@ class CaptureViewModel @Inject constructor(
                 infoMessage = null,
             )
             val result = try {
-                parser.parse(input, com.orka.core.model.ParserContext())
+                if (quickly) parser.parseQuickly(input, ParserContext()) else parser.parse(input, ParserContext())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -243,34 +262,39 @@ class CaptureViewModel @Inject constructor(
                 userCorrectedFields = emptySet(),
             )
 
-            // Never block showing the clarification sheet on this — the static quick-picks
-            // (Today 6pm / Tomorrow 9am / this week end) are always available immediately;
-            // this just adds a task-specific option alongside them if/when it's ready.
-            val draft = result.draft
-            val reason = draft.clarificationReason
-            if (draft.clarificationNeeded &&
-                (reason == ClarificationReason.NO_DEADLINE_DETECTED || reason == ClarificationReason.VAGUE_TEMPORAL_EXPRESSION)
-            ) {
-                launch {
-                    val suggestion = try {
-                        taskClarificationAdvisor.suggestDeadline(draft)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    } ?: return@launch
-                    val current = _uiState.value
-                    // Only apply if the user is still looking at this same clarification —
-                    // they may have already typed something new or resolved it another way.
-                    if (current.draft?.rawInput == draft.rawInput && current.draft?.clarificationNeeded == true) {
-                        _uiState.value = current.copy(smartClarificationInstant = suggestion)
-                    }
-                }
+            suggestTimeForOpenQuestion()
+        }
+    }
+
+    /**
+     * Never blocks showing the question: the fixed answers are there at once, and one that fits the
+     * task joins them if the model has it in time.
+     */
+    private fun suggestTimeForOpenQuestion() {
+        suggestionJob?.cancel()
+        val draft = _uiState.value.openQuestion ?: return
+        if (draft.clarificationReason != ClarificationReason.NO_DEADLINE_DETECTED &&
+            draft.clarificationReason != ClarificationReason.VAGUE_TEMPORAL_EXPRESSION
+        ) {
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            val suggestion = try {
+                taskClarificationAdvisor.suggestDeadline(draft)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            // Only while that question is still the one on screen.
+            if (suggestion != null && _uiState.value.openQuestion == draft) {
+                _uiState.value = _uiState.value.copy(smartClarificationInstant = suggestion)
             }
         }
     }
 
     fun dismissDraft() {
+        suggestionJob?.cancel()
         _uiState.value = _uiState.value.copy(
             draft = null,
             linkedDrafts = emptyList(),
@@ -286,7 +310,7 @@ class CaptureViewModel @Inject constructor(
 
     fun selectDraft(index: Int) {
         val current = _uiState.value
-        val drafts = current.linkedDrafts.ifEmpty { listOfNotNull(current.draft) }
+        val drafts = current.drafts
         if (drafts.isEmpty()) return
         _uiState.value = current.copy(selectedDraftIndex = index.coerceIn(0, drafts.lastIndex))
     }
@@ -302,15 +326,18 @@ class CaptureViewModel @Inject constructor(
     fun applyClarification(resolvedInstant: Instant) {
         viewModelScope.launch {
             val current = _uiState.value
-            val drafts = current.linkedDrafts.ifEmpty { listOfNotNull(current.draft) }
-            if (drafts.isEmpty()) return@launch
+            val drafts = current.drafts
+            val question = current.openQuestion ?: return@launch
 
             if (resolvedInstant.isBefore(Instant.now().minusSeconds(30))) {
                 _uiState.value = current.copy(errorMessage = "Pick a future date/time to continue.")
                 return@launch
             }
 
+            // Preparation and its event share the answer. Separate things only have their own.
+            val isShared = drafts.isPreparationAndEvent()
             val updated = drafts.map { draft ->
+                if (!isShared && draft !== question) return@map draft
                 val shouldAnchorEvent = draft.primitiveType != PrimitiveType.TASK
                 draft.copy(
                     deadline = resolvedInstant,
@@ -335,6 +362,7 @@ class CaptureViewModel @Inject constructor(
                 smartClarificationInstant = null,
                 userCorrectedFields = current.userCorrectedFields + "deadline",
             )
+            suggestTimeForOpenQuestion()
         }
     }
 
@@ -344,7 +372,7 @@ class CaptureViewModel @Inject constructor(
         // confirmDraft() coroutine is still mid-flight and create a second, duplicate task
         // (each call builds a fresh Task with a new random id) with its own duplicate reminders.
         if (currentState.isConfirming) return
-        val drafts = currentState.linkedDrafts.ifEmpty { listOfNotNull(currentState.draft) }
+        val drafts = currentState.drafts
         if (drafts.isEmpty()) return
 
         val firstInvalid = drafts
@@ -374,56 +402,71 @@ class CaptureViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(isConfirming = true)
 
         viewModelScope.launch {
-            val profile = behaviorProfileRepository.getProfile()
-            val createdTasks = mutableListOf<Task>()
-
-            drafts.forEachIndexed { index, draft ->
-                val deadline = draft.deadline ?: return@forEachIndexed
-                val task = Task(
-                    rawInput = draft.rawInput,
-                    title = draft.title,
-                    description = draft.description,
-                    deadline = deadline,
-                    deadlineConfidence = draft.deadlineConfidence,
-                    primitiveType = draft.primitiveType,
-                    eventStartTime = draft.eventStartTime,
-                    eventDurationMinutes = draft.eventDurationMinutes,
-                    preEventProfile = draft.preEventProfile,
-                    linkedEntityId = draft.linkedEntityId,
-                    clarificationNeeded = draft.clarificationNeeded,
-                    clarificationReason = draft.clarificationReason,
-                    resolvedTimezone = draft.resolvedTimezone,
-                    temporalExpressionRaw = draft.temporalExpressionRaw,
-                    category = draft.category,
-                    estimatedEffortMinutes = draft.estimatedEffortMinutes,
-                    urgencyScore = draft.urgencyScore,
-                    createdAt = now,
-                    updatedAt = now,
-                    userCorrectedFields = currentState.userCorrectedFields,
-                )
-                val savedTask = taskRepository.upsertTask(task)
-                createdTasks += savedTask
-
-                // Save exactly what was previewed. Rebuilding the schedule here would shift every
-                // "from now" reminder by the seconds spent reading the preview, so the ones the
-                // user removed would no longer be recognized and would quietly come back.
-                val previewed = currentState.reminderPreviews.getOrNull(index).orEmpty()
-                val kept = previewed.filterNot { reminderPreviewKey(index, it) in currentState.dismissedReminderKeys }
-                val stillAhead = kept.filter { it.scheduledTime.isAfter(now) }
-                val reminders = if (stillAhead.isEmpty() && (previewed.isEmpty() || kept.isNotEmpty())) {
-                    // The preview went stale while the screen sat open (or never existed).
-                    schedulerOrchestrator.schedule(
-                        task = savedTask,
-                        context = SchedulingContext(profile = profile, interactionHistory = emptyList(), now = now),
-                    ).second
-                } else {
-                    stillAhead.map { it.copy(taskId = savedTask.id) }
-                }
-                schedulerOrchestrator.persistSchedule(savedTask.id, reminders)
+            try {
+                save(drafts, currentState, now)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _uiState.value = _uiState.value.copy(isConfirming = false, errorMessage = "Couldn\u2019t save. Try again.")
             }
+        }
+    }
 
-            savedStateHandle[KEY_INPUT] = ""
-            _uiState.value = CaptureUiState(createdTaskId = createdTasks.firstOrNull()?.id)
+    private suspend fun save(drafts: List<TaskDraft>, currentState: CaptureUiState, now: Instant) {
+        val profile = behaviorProfileRepository.getProfile()
+        val createdTasks = mutableListOf<Task>()
+
+        drafts.forEachIndexed { index, draft ->
+            val deadline = draft.deadline ?: return@forEachIndexed
+            val task = Task(
+                rawInput = draft.rawInput,
+                title = draft.title,
+                description = draft.description,
+                deadline = deadline,
+                deadlineConfidence = draft.deadlineConfidence,
+                primitiveType = draft.primitiveType,
+                eventStartTime = draft.eventStartTime,
+                eventDurationMinutes = draft.eventDurationMinutes,
+                preEventProfile = draft.preEventProfile,
+                linkedEntityId = draft.linkedEntityId,
+                clarificationNeeded = draft.clarificationNeeded,
+                clarificationReason = draft.clarificationReason,
+                resolvedTimezone = draft.resolvedTimezone,
+                temporalExpressionRaw = draft.temporalExpressionRaw,
+                category = draft.category,
+                estimatedEffortMinutes = draft.estimatedEffortMinutes,
+                urgencyScore = draft.urgencyScore,
+                createdAt = now,
+                updatedAt = now,
+                userCorrectedFields = currentState.userCorrectedFields,
+            )
+            val savedTask = taskRepository.upsertTask(task)
+            createdTasks += savedTask
+
+            // Save exactly what was previewed. Rebuilding the schedule here would shift every
+            // "from now" reminder by the seconds spent reading the preview, so the ones the
+            // user removed would no longer be recognized and would quietly come back.
+            val previewed = currentState.reminderPreviews.getOrNull(index).orEmpty()
+            val kept = previewed.filterNot { reminderPreviewKey(index, it) in currentState.dismissedReminderKeys }
+            val stillAhead = kept.filter { it.scheduledTime.isAfter(now) }
+            val reminders = if (stillAhead.isEmpty() && (previewed.isEmpty() || kept.isNotEmpty())) {
+                // The preview went stale while the screen sat open (or never existed).
+                schedulerOrchestrator.schedule(
+                    task = savedTask,
+                    context = SchedulingContext(profile = profile, interactionHistory = emptyList(), now = now),
+                ).second
+            } else {
+                stillAhead.map { it.copy(taskId = savedTask.id) }
+            }
+            schedulerOrchestrator.persistSchedule(savedTask.id, reminders)
+        }
+
+        savedStateHandle[KEY_INPUT] = ""
+        _uiState.value = if (createdTasks.size == 1 || drafts.isPreparationAndEvent()) {
+            CaptureUiState(createdTaskId = createdTasks.firstOrNull()?.id)
+        } else {
+            CaptureUiState(savedSeveral = true)
         }
     }
 
@@ -507,14 +550,6 @@ private fun parseHourMinute(rawInput: String): Pair<Int, Int>? {
     return hour to minute
 }
 
-private fun draftTabLabel(draft: TaskDraft, linkedMode: Boolean): String {
-    return when (draft.primitiveType) {
-        PrimitiveType.EVENT -> "Event"
-        PrimitiveType.TASK -> if (linkedMode) "Prep task" else "Task"
-        PrimitiveType.DERIVED_TASK_EVENT -> "Task + event"
-    }
-}
-
 private fun clarificationQuestion(reason: ClarificationReason, draft: TaskDraft): String = when (reason) {
     ClarificationReason.NO_DEADLINE_DETECTED -> "By when?"
     ClarificationReason.VAGUE_TEMPORAL_EXPRESSION -> "When exactly?"
@@ -556,6 +591,7 @@ private fun ClarificationSheet(
     reason: ClarificationReason,
     draft: TaskDraft,
     smartSuggestion: Instant?,
+    showTitle: Boolean,
     onApply: (Instant) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -583,10 +619,14 @@ private fun ClarificationSheet(
                 .padding(top = 28.dp, bottom = OrkaSpacing.md),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = clarificationQuestion(reason, draft),
-                style = MaterialTheme.typography.headlineLarge,
-            )
+            Column {
+                Text(
+                    text = clarificationQuestion(reason, draft),
+                    style = MaterialTheme.typography.headlineLarge,
+                    modifier = Modifier.semantics { heading() },
+                )
+                if (showTitle) Text(draft.title, style = MaterialTheme.typography.titleLarge, color = OrkaMist)
+            }
 
             when (reason) {
                 ClarificationReason.NO_DEADLINE_DETECTED,
@@ -786,17 +826,19 @@ fun CaptureRoute(
         }
     }
 
-    val primaryDraft = state.draft
-    val drafts = state.linkedDrafts.ifEmpty { listOfNotNull(primaryDraft) }
-    val clarificationReason = primaryDraft?.clarificationReason
-    val asking = primaryDraft?.clarificationNeeded == true && clarificationReason != null
-    val confirming = drafts.isNotEmpty() && !asking
+    LaunchedEffect(state.savedSeveral) { if (state.savedSeveral) onClose() }
 
-    if (asking && primaryDraft != null && clarificationReason != null) {
+    val drafts = state.drafts
+    val question = state.openQuestion
+    val reason = question?.clarificationReason
+    val confirming = drafts.isNotEmpty() && question == null
+
+    if (question != null && reason != null) {
         ClarificationSheet(
-            reason = clarificationReason,
-            draft = primaryDraft,
+            reason = reason,
+            draft = question,
             smartSuggestion = state.smartClarificationInstant,
+            showTitle = drafts.size > 1 && !drafts.isPreparationAndEvent(),
             onApply = viewModel::applyClarification,
             onCancel = viewModel::dismissDraft,
         )
@@ -804,6 +846,7 @@ fun CaptureRoute(
 
     // Back from the summary returns to the text, not out of the screen with the text lost.
     BackHandler(enabled = confirming && !state.isConfirming, onBack = viewModel::dismissDraft)
+    BackHandler(enabled = state.isAnalyzing, onBack = viewModel::stopReading)
 
     OrkaSurface(modifier) {
         AnimatedContent(
@@ -900,14 +943,14 @@ private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel, onClose
             }
         }
         if (state.isAnalyzing) {
-            ThinkingNote(Modifier.padding(vertical = OrkaSpacing.lg))
+            OnLight { OrkaWait("Reading...", viewModel::readWithoutWaiting, Modifier.padding(vertical = OrkaSpacing.md)) }
         } else {
             OrkaActionButton(
                 text = "Next",
                 emphasis = ActionEmphasis.PRIMARY,
                 modifier = Modifier.padding(vertical = OrkaSpacing.md),
                 enabled = state.input.isNotBlank(),
-                onClick = viewModel::analyse,
+                onClick = { viewModel.analyse() },
             )
         }
     }
@@ -918,32 +961,6 @@ private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel, onClose
 private fun ReadingLight() {
     val edge = rememberPulse(0.12f, 0.9f, 2_400)
     Box(Modifier.fillMaxSize().litField({ edge.value }, TimeLight.at(Duration.ofDays(2))))
-}
-
-/**
- * The model is warmed up at app start, but a capture soon after launch can still meet a cold load
- * of several minutes, so the wait has to account for itself.
- */
-@Composable
-private fun ThinkingNote(modifier: Modifier = Modifier) {
-    var elapsedSeconds by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000)
-            elapsedSeconds++
-        }
-    }
-    OnLight {
-        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(OrkaSpacing.xs)) {
-            Text("Reading...", style = MaterialTheme.typography.headlineSmall)
-            if (elapsedSeconds >= 8) {
-                Text(
-                    "The first time can take a couple of minutes.",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -1033,7 +1050,8 @@ private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewMod
             OrkaActionButton(
                 text = when {
                     state.isConfirming -> "Saving..."
-                    drafts.size > 1 -> "Save both"
+                    drafts.size > 2 -> "Save all ${drafts.size}"
+                    drafts.size == 2 -> "Save both"
                     else -> "Save task"
                 },
                 emphasis = ActionEmphasis.PRIMARY,
@@ -1050,9 +1068,10 @@ private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewMod
     }
 }
 
-/** Preparation and the event it is for are saved together but read one at a time. */
+/** Drafts from one sentence are saved together but read one at a time. */
 @Composable
 private fun DraftSwitch(drafts: List<TaskDraft>, selected: Int, onSelect: (Int) -> Unit) {
+    val arePair = drafts.isPreparationAndEvent()
     Row(
         Modifier
             .glass(RoundedCornerShape(24.dp))
@@ -1063,12 +1082,14 @@ private fun DraftSwitch(drafts: List<TaskDraft>, selected: Int, onSelect: (Int) 
             val isSelected = index == selected
             val fill by animateColorAsState(if (isSelected) OrkaFoam else Color.Transparent, label = "segment")
             Text(
-                draftTabLabel(draft, linkedMode = true),
+                // Separate things are told apart by the title right below.
+                if (arePair) (if (draft.primitiveType == PrimitiveType.EVENT) "Event" else "Prep task") else "${index + 1}",
                 Modifier
                     .clip(RoundedCornerShape(20.dp))
                     .background(fill)
                     .selectable(isSelected, role = Role.Tab) { onSelect(index) }
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                    .then(if (arePair) Modifier else Modifier.semantics { contentDescription = draft.title }),
                 style = MaterialTheme.typography.titleSmall,
                 color = if (isSelected) OrkaInk else OrkaFoam,
             )

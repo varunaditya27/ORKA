@@ -49,6 +49,8 @@ import com.orka.core.designsystem.OrkaSurface
 import com.orka.core.designsystem.silver
 import com.orka.core.model.DiagnosticsRepository
 import com.orka.core.model.ModelAvailability
+import com.orka.core.model.ModelEngineStatus
+import com.orka.core.model.ModelInstallState
 import com.orka.core.model.ModelInstaller
 import com.orka.core.model.SettingsRepository
 import com.orka.core.model.UserSettings
@@ -62,7 +64,7 @@ import kotlinx.coroutines.launch
 
 data class SettingsUiState(
     val settings: UserSettings = UserSettings(),
-    val modelAvailability: ModelAvailability = ModelAvailability.NOT_INSTALLED,
+    val model: ModelInstallState = ModelInstallState(),
     // Null until it has been checked, so the screen never opens on a false warning.
     val alarmsReady: Boolean? = null,
 )
@@ -82,7 +84,7 @@ class SettingsViewModel @Inject constructor(
     ) { settings, modelState, ready ->
         SettingsUiState(
             settings = settings,
-            modelAvailability = modelState.availability,
+            model = modelState,
             alarmsReady = ready,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
@@ -98,10 +100,9 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun retryBundledModelProvisioning() {
-        viewModelScope.launch {
-            modelInstaller.installBundledModelIfAvailable()
-        }
+    /** Looks for the model again, and gives one that couldn't start another chance. */
+    fun retryModel() {
+        viewModelScope.launch { modelInstaller.warmUp(retry = true) }
     }
 }
 
@@ -141,27 +142,41 @@ fun SettingsRoute(
                 onOpenDiagnostics,
                 explanationColor = if (state.alarmsReady == false) OrkaEmber else OrkaMist,
             )
-            if (state.modelAvailability == ModelAvailability.READY) {
-                SettingRow("Offline AI", "On")
-            } else {
-                // Tapping looks for the file again, right after it has been copied to the phone.
-                // One turn of the arrow says it looked, even when it finds nothing new.
-                var looks by remember { mutableIntStateOf(0) }
-                val turn by animateFloatAsState(looks * 360f, tween(700), label = "look again")
-                SettingLink(
-                    "Offline AI",
-                    if (state.modelAvailability == ModelAvailability.IMPORTING) "Installing..." else "Not installed. ORKA works without it.",
-                    {
-                        looks++
-                        viewModel.retryBundledModelProvisioning()
-                    },
-                    Icons.Outlined.Refresh,
-                    iconTurn = turn,
-                )
-            }
+            OfflineAi(state.model, viewModel::retryModel)
             BarSpace()
         }
     }
+}
+
+@Composable
+private fun OfflineAi(model: ModelInstallState, onRetry: () -> Unit) {
+    val isInstalled = model.availability == ModelAvailability.READY
+    val status = when {
+        model.availability == ModelAvailability.IMPORTING -> "Installing..."
+        !isInstalled -> "Not installed. ORKA works without it."
+        model.engine == ModelEngineStatus.READY -> "On"
+        model.engine == ModelEngineStatus.FAILED -> "Couldn\u2019t start. Tap to try again."
+        else -> "Getting ready..."
+    }
+    if (isInstalled && model.engine != ModelEngineStatus.FAILED) {
+        SettingRow("Offline AI", status)
+        return
+    }
+    // Tapping looks for the file again, right after it has been copied to the phone.
+    // One turn of the arrow says it looked, even when it finds nothing new.
+    var looks by remember { mutableIntStateOf(0) }
+    val turn by animateFloatAsState(looks * 360f, tween(700), label = "look again")
+    SettingLink(
+        "Offline AI",
+        status,
+        {
+            looks++
+            onRetry()
+        },
+        Icons.Outlined.Refresh,
+        iconTurn = turn,
+        explanationColor = if (isInstalled) OrkaEmber else OrkaMist,
+    )
 }
 
 @Composable

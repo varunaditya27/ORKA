@@ -25,6 +25,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import java.time.Duration
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -115,7 +116,18 @@ class RoomTaskRepository @Inject constructor(
     }
 
     override suspend fun markOverdueTasks(now: Instant) {
+        // Work that wasn't done in time is late. A meeting that has been held is just over, and
+        // calling it "3 days late" until someone tidies it away would be nonsense.
+        taskDao.getOpenEvents().map { it.asExternalModel() }.forEach { event ->
+            val start = event.eventStartTime ?: event.deadline
+            val end = start.plus(Duration.ofMinutes((event.eventDurationMinutes ?: DEFAULT_EVENT_MINUTES).toLong()))
+            if (end.isBefore(now)) taskDao.updateStatus(event.id, TaskStatus.COMPLETED, start, now)
+        }
         taskDao.markOverdueTasks(now)
+    }
+
+    private companion object {
+        const val DEFAULT_EVENT_MINUTES = 60
     }
 }
 

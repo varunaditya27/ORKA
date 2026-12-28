@@ -131,8 +131,9 @@ class TaskDetailViewModelTest {
         advanceUntilIdle()
         viewModel.uiState.first { it.task != null }
 
-        viewModel.reschedule()
-        viewModel.reschedule()
+        val later = Instant.now().plus(Duration.ofDays(1))
+        viewModel.reschedule(later)
+        viewModel.reschedule(later)
         advanceUntilIdle()
 
         assertThat(taskRepository.observeInteractions(task.id).first().map { it.type }).containsExactly(InteractionType.RESCHEDULE)

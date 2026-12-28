@@ -1,5 +1,6 @@
 package com.orka.feature.alarm
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -24,8 +25,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,15 +41,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
 import com.orka.core.common.UrgencyCalculator
+import com.orka.core.designsystem.MoveChoices
 import com.orka.core.designsystem.OnLight
 import com.orka.core.designsystem.OrkaAbyss
 import com.orka.core.designsystem.OrkaActionButton
 import com.orka.core.designsystem.OrkaButtonPair
 import com.orka.core.designsystem.OrkaSpacing
+import com.orka.core.designsystem.OrkaWait
 import com.orka.core.designsystem.TimeLight
 import com.orka.core.designsystem.fadingEnd
 import com.orka.core.designsystem.litField
-import com.orka.core.designsystem.rememberDateTimePicker
 import com.orka.core.designsystem.rememberNow
 import com.orka.core.designsystem.rememberPulse
 import com.orka.core.designsystem.silver
@@ -75,10 +75,15 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -118,6 +123,9 @@ class AlarmViewModel @Inject constructor(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(AlarmUiState())
     val uiState = _uiState.asStateFlow()
+
+    private var findingTime: Job? = null
+    private var splitSuggestion: Job? = null
 
     fun load(reminderId: String) {
         viewModelScope.launch {
@@ -186,9 +194,9 @@ class AlarmViewModel @Inject constructor(
     fun proposeReschedule() {
         val state = _uiState.value
         val task = state.task ?: return
-        if (state.isHandlingAction) return
-        _uiState.value = state.copy(isHandlingAction = true, isPreparingReschedule = true)
-        viewModelScope.launch {
+        if (state.isHandlingAction || state.isPreparingReschedule) return
+        _uiState.value = state.copy(isPreparingReschedule = true)
+        findingTime = viewModelScope.launch {
             try {
                 val suggestion = suggestReschedule(task)
                 updateIfStillShowing(state.reminderId) {
@@ -198,7 +206,7 @@ class AlarmViewModel @Inject constructor(
                     )
                 }
             } finally {
-                updateIfStillShowing(state.reminderId) { it.copy(isHandlingAction = false, isPreparingReschedule = false) }
+                updateIfStillShowing(state.reminderId) { it.copy(isPreparingReschedule = false) }
             }
         }
     }
@@ -212,7 +220,13 @@ class AlarmViewModel @Inject constructor(
     }
 
     fun cancelReschedule() {
-        _uiState.value = _uiState.value.copy(rescheduleProposal = null)
+        findingTime?.cancel()
+        _uiState.value = _uiState.value.copy(rescheduleProposal = null, isPreparingReschedule = false)
+    }
+
+    /** Splits down the middle instead of waiting for a better idea. */
+    fun splitWithoutWaiting() {
+        splitSuggestion?.cancel()
     }
 
     // Prefer a deadline that respects the user's productive hours over repeating the time of day
@@ -229,6 +243,7 @@ class AlarmViewModel @Inject constructor(
         // MARK_DONE/DISMISS_TASK/RESCHEDULE, double-applying the underlying task mutation —
         // mirrors the guard already applied to Capture's confirmDraft() and TaskDetail's actions.
         if (state.isHandlingAction) return
+        findingTime?.cancel()
         _uiState.value = state.copy(isHandlingAction = true)
         // Taken at the tap: the model can take a while, and that wait isn't the user's.
         val respondedAt = Instant.now()
@@ -313,7 +328,17 @@ class AlarmViewModel @Inject constructor(
      */
     private suspend fun splitTask(task: Task) {
         val totalEffort = task.estimatedEffortMinutes.coerceAtLeast(2)
-        val suggestion = suggestionOrNull { taskSplitter.suggestSplit(task) }
+        val suggestion = coroutineScope {
+            val asking = async { suggestionOrNull { taskSplitter.suggestSplit(task) } }
+            splitSuggestion = asking
+            try {
+                asking.await()
+            } catch (_: CancellationException) {
+                // Either the user won't wait, or this whole split has been cancelled.
+                ensureActive()
+                null
+            }
+        }
         // Read after the model has answered: that can take minutes on a cold load.
         val now = Instant.now()
 
@@ -335,7 +360,7 @@ class AlarmViewModel @Inject constructor(
 
         val remaining = Duration.between(now, task.deadline)
         val midpointOffset = if (remaining.isNegative || remaining.isZero) Duration.ZERO else remaining.dividedBy(2)
-        val midpointDeadline = now.plus(midpointOffset).coerceAtMost(task.deadline)
+        val midpointDeadline = readableHour(now.plus(midpointOffset), after = now).coerceAtMost(task.deadline)
 
         val linkId = task.linkedEntityId ?: UUID.randomUUID().toString()
         val firstPart = task.copy(
@@ -380,6 +405,13 @@ class AlarmViewModel @Inject constructor(
     }
 }
 
+/** Halfway tends to be 3:47 in the morning. Rounds to a whole hour, and to the evening before a night. */
+internal fun readableHour(time: Instant, after: Instant): Instant {
+    val hour = time.atZone(ZoneId.of("Asia/Kolkata")).truncatedTo(ChronoUnit.HOURS)
+    val rounded = if (hour.hour < 8) hour.minusDays(1).withHour(21) else hour
+    return rounded.toInstant().takeIf { it.isAfter(after.plus(Duration.ofHours(1))) } ?: time
+}
+
 /** Model suggestions are optional extras: a failure means "no suggestion", a cancellation doesn't. */
 private suspend fun <T> suggestionOrNull(block: suspend () -> T?): T? = try {
     block()
@@ -401,9 +433,9 @@ fun AlarmRoute(
     val shownReminderId = state.reminderId.orEmpty()
     val onHandled = { onComplete(shownReminderId) }
     LaunchedEffect(state.isUnavailable, shownReminderId) { if (state.isUnavailable) onHandled() }
-    // Splitting via Gemma can take a while; backing out mid-flight clears the ViewModel and cancels
-    // the coroutine, which could leave a half-finished split behind. Swallow back until it's done.
-    androidx.activity.compose.BackHandler(enabled = state.isProcessingSplit) {}
+    // Leaving halfway through a split could leave half of it behind, so back finishes it instead.
+    BackHandler(enabled = state.isProcessingSplit, onBack = viewModel::splitWithoutWaiting)
+    BackHandler(enabled = state.rescheduleProposal != null || state.isPreparingReschedule, onBack = viewModel::cancelReschedule)
     val now by rememberNow()
     val task = state.task
 
@@ -501,14 +533,13 @@ internal fun countAndUnit(left: Duration): Pair<String, String> {
     return "$count" to unit + (if (count == 1L) "" else "s") + if (left.isNegative) " late" else " left"
 }
 
-private enum class ActionPanel { CHOICES, FINDING_TIME, PROPOSAL, SPLITTING }
+private enum class ActionPanel { CHOICES, MOVING, SPLITTING }
 
 @Composable
 private fun AlarmActions(state: AlarmUiState, viewModel: AlarmViewModel, onHandled: () -> Unit) {
     val panel = when {
         state.isProcessingSplit -> ActionPanel.SPLITTING
-        state.rescheduleProposal != null -> ActionPanel.PROPOSAL
-        state.isPreparingReschedule -> ActionPanel.FINDING_TIME
+        state.rescheduleProposal != null || state.isPreparingReschedule -> ActionPanel.MOVING
         else -> ActionPanel.CHOICES
     }
     AnimatedContent(
@@ -520,9 +551,15 @@ private fun AlarmActions(state: AlarmUiState, viewModel: AlarmViewModel, onHandl
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (shown) {
                 ActionPanel.CHOICES -> AlarmChoices(state, viewModel, onHandled)
-                ActionPanel.FINDING_TIME -> Text("Finding a time...", style = MaterialTheme.typography.headlineSmall)
-                ActionPanel.PROPOSAL -> RescheduleChoices(state, viewModel, onHandled)
-                ActionPanel.SPLITTING -> SplitProgress()
+                ActionPanel.MOVING -> MoveChoices(
+                    suggested = state.rescheduleProposal?.newDeadline,
+                    reason = state.rescheduleProposal?.reason.orEmpty(),
+                    pickFrom = state.task?.deadline ?: Instant.now(),
+                    enabled = !state.isHandlingAction,
+                    onMove = { viewModel.handleAction(InteractionType.RESCHEDULE, it, onHandled) },
+                    onBack = viewModel::cancelReschedule,
+                )
+                ActionPanel.SPLITTING -> OrkaWait("Splitting...", onSkip = viewModel::splitWithoutWaiting)
             }
         }
     }
@@ -551,52 +588,5 @@ private fun AlarmChoices(state: AlarmUiState, viewModel: AlarmViewModel, onHandl
         } else {
             button(row[0], Modifier)
         }
-    }
-}
-
-@Composable
-private fun RescheduleChoices(state: AlarmUiState, viewModel: AlarmViewModel, onHandled: () -> Unit) {
-    val proposal = state.rescheduleProposal ?: return
-    val pickTime = rememberDateTimePicker { viewModel.handleAction(InteractionType.RESCHEDULE, it, onHandled) }
-    if (proposal.reason.isNotBlank()) Text(proposal.reason, style = MaterialTheme.typography.bodyLarge)
-    OrkaActionButton(
-        text = "Move to ${TimeFormatter.formatInstant(proposal.newDeadline)}",
-        emphasis = ActionEmphasis.PRIMARY,
-        enabled = !state.isHandlingAction,
-        onClick = { viewModel.handleAction(InteractionType.RESCHEDULE, proposal.newDeadline, onHandled) },
-    )
-    OrkaActionButton(
-        text = "Pick a time",
-        emphasis = ActionEmphasis.SECONDARY,
-        enabled = !state.isHandlingAction,
-        onClick = {
-            pickTime(proposal.newDeadline.atZone(ZoneId.systemDefault()))
-        },
-    )
-    OrkaActionButton(
-        text = "Back",
-        emphasis = ActionEmphasis.TERTIARY,
-        enabled = !state.isHandlingAction,
-        onClick = viewModel::cancelReschedule,
-    )
-}
-
-@Composable
-private fun SplitProgress() {
-    // The model is warmed up at app startup, but a cold load (e.g. the process only started to show
-    // this alarm) can take minutes, and back is blocked meanwhile, so say what is going on.
-    var elapsedSeconds by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000)
-            elapsedSeconds++
-        }
-    }
-    Text("Splitting...", style = MaterialTheme.typography.headlineSmall)
-    if (elapsedSeconds >= 5) {
-        Text(
-            "The first time can take a couple of minutes.",
-            style = MaterialTheme.typography.bodyLarge,
-        )
     }
 }

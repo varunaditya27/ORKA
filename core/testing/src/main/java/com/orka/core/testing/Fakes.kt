@@ -15,16 +15,19 @@ import com.orka.core.model.ModelInstaller
 import com.orka.core.model.ParserContext
 import com.orka.core.model.ReminderEvent
 import com.orka.core.model.ReminderStatus
+import com.orka.core.model.RescheduleSuggestion
 import com.orka.core.model.RlReadiness
 import com.orka.core.model.RlRecommendation
 import com.orka.core.model.RlTrainer
 import com.orka.core.model.RlTrainingSummary
-import com.orka.core.model.SettingsRepository
 import com.orka.core.model.SchedulingContext
+import com.orka.core.model.SettingsRepository
 import com.orka.core.model.Task
-import com.orka.core.model.TaskMetrics
-import com.orka.core.model.RescheduleSuggestion
 import com.orka.core.model.TaskClarificationAdvisor
+import com.orka.core.model.TaskDraft
+import com.orka.core.model.TaskDraftValidationResult
+import com.orka.core.model.TaskDraftValidator
+import com.orka.core.model.TaskMetrics
 import com.orka.core.model.TaskParseResult
 import com.orka.core.model.TaskParser
 import com.orka.core.model.TaskRepository
@@ -33,9 +36,6 @@ import com.orka.core.model.TaskSnoozeAdvisor
 import com.orka.core.model.TaskSplitSuggestion
 import com.orka.core.model.TaskSplitter
 import com.orka.core.model.TaskStatus
-import com.orka.core.model.TaskDraft
-import com.orka.core.model.TaskDraftValidationResult
-import com.orka.core.model.TaskDraftValidator
 import com.orka.core.model.UserSettings
 import java.time.Instant
 import kotlinx.coroutines.flow.Flow
@@ -255,7 +255,7 @@ class FakeModelInstaller(
         state.value = ModelInstallState()
     }
 
-    override suspend fun warmUp() = Unit
+    override suspend fun warmUp(retry: Boolean) = Unit
 }
 
 class FakeDiagnosticsRepository(
@@ -319,6 +319,8 @@ class FakeTaskParser(
     var nextResult: TaskParseResult = TestFixtures.taskParseResult(),
 ) : TaskParser {
     override suspend fun parse(rawInput: String, context: ParserContext): TaskParseResult = nextResult
+
+    override suspend fun parseQuickly(rawInput: String, context: ParserContext): TaskParseResult = nextResult
 }
 
 class FakeTaskDraftValidator(

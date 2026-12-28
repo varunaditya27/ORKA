@@ -1,21 +1,21 @@
 package com.orka.data.parser
 
 import android.content.Context
+import com.orka.core.model.BehaviorProfile
 import com.orka.core.model.ClarificationReason
-import com.orka.core.model.PrimitiveType
 import com.orka.core.model.ModelAvailability
 import com.orka.core.model.ModelInstallState
 import com.orka.core.model.ModelInstaller
 import com.orka.core.model.ParserContext
-import com.orka.core.model.TaskDraft
-import com.orka.core.model.BehaviorProfile
+import com.orka.core.model.PrimitiveType
 import com.orka.core.model.RescheduleSuggestion
 import com.orka.core.model.Task
+import com.orka.core.model.TaskClarificationAdvisor
+import com.orka.core.model.TaskDraft
 import com.orka.core.model.TaskDraftValidationResult
 import com.orka.core.model.TaskDraftValidator
 import com.orka.core.model.TaskParseResult
 import com.orka.core.model.TaskParser
-import com.orka.core.model.TaskClarificationAdvisor
 import com.orka.core.model.TaskRescheduleAdvisor
 import com.orka.core.model.TaskSnoozeAdvisor
 import com.orka.core.model.TaskSplitSuggestion
@@ -32,50 +32,21 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.Content
-import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.Conversation
-import com.google.ai.edge.litertlm.ConversationConfig
-import com.google.ai.edge.litertlm.Engine
-import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.Message
-import kotlinx.serialization.Serializable
 
 private const val MODEL_FILE_NAME = "gemma-4-E4B-it.litertlm"
 private const val MODEL_CONFIG_FILE_NAME = "orka_model_config.txt"
 private const val MODEL_MIN_VALID_SIZE_BYTES = 10 * 1024 * 1024L
-
-// Every Gemma call site already falls back to a deterministic default on malformed output or a
-// thrown exception — but a hang (native engine wedged, extreme thermal throttling) is neither of
-// those, it's a coroutine that never resumes. Left unbounded, that would permanently strand
-// whichever caller is waiting: worst case is Alarm's SPLIT_TASK/RESCHEDULE, where the same
-// coroutine also holds an isProcessingSplit/isHandlingAction re-entrancy flag and a BackHandler
-// that swallows back-presses until it clears — an unbounded hang would soft-lock that screen.
-// Real-device testing on a mid-range phone showed a single short JSON-structured generation from
-// the 4B model legitimately taking well past the previous 20s value under real load — 60s is a
-// generous ceiling for genuine inference time without being effectively unbounded.
-private const val GEMMA_INFERENCE_TIMEOUT_MS = 60_000L
 
 /**
  * Manually `adb push`ed once to this well-known, world-readable device path — never bundled
@@ -84,257 +55,49 @@ private const val GEMMA_INFERENCE_TIMEOUT_MS = 60_000L
  */
 private const val DEVICE_PUSHED_MODEL_DIR = "/data/local/tmp"
 
-// A CPU-only EngineConfig with no maxNumTokens/cacheDir set (ORKA's original configuration) left
-// real device-measured cold loads and inference well past a minute on a mid-range phone. A known
-// reference app using the same litertlm API responds in ~10s on comparable hardware with GPU
-// backend and an explicit cacheDir — adopted below via an NPU -> GPU -> CPU cascade (neither NPU
-// nor GPU delegate support is universal across devices/vendors/drivers, so each tier is tried in
-// turn, CPU falling back to an explicit thread count too since the previous `Backend.CPU()` call
-// left numOfThreads unspecified).
-//
-// maxNumTokens is the engine's *total* context budget (prompt + generated output combined, not
-// just output) — that reference app's own system prompt is a single ~330-token paragraph, so its
-// 1024-token budget was never actually tight for its use case. ORKA's parse() system prompt is a
-// different order of magnitude: it embeds three full worked JSON examples as few-shot guidance
-// and measures out at ~1700-2100 tokens by itself (measured directly from the source, not
-// estimated blind), before the user's input or the model's own JSON output are even counted.
-// Copying that reference value verbatim would have left negative room for a response on nearly
-// every real call. 4096 comfortably covers the largest prompt plus a generous output budget
-// (even the two-object DERIVED_TASK_EVENT array) with real margin, not just enough to not
-// immediately break. Doubled to 8192 for headroom, since the budget is a ceiling, not a reservation.
-private const val GEMMA_MAX_NUM_TOKENS = 8192
-
 /**
- * Holds a single warm [Engine] for the lifetime of the process. Loading one takes from seconds to
- * minutes, so re-creating it per call (or per ViewModel instance) would make every capture pay that.
+ * Everything about reading a task that doesn't change between calls. Kept short, as every word is
+ * read by the phone on every capture; optional fields are left out of the answer for the same
+ * reason. The parser of the answer copes with fields that are missing, extra or misspelt.
  */
-private object GemmaEngineHolder {
-    private val mutex = Mutex()
-    private var engine: Engine? = null
+internal val PARSE_SYSTEM_INSTRUCTION = """
+    You turn one sentence into JSON for a reminder app. Output only the JSON: no explanation, no markdown.
 
-    @Volatile
-    private var loadedModelPath: String? = null
+    WHAT IT IS (primitive_type):
+    - TASK: something to finish by a deadline. "Submit assignment by Friday 11:59pm"
+    - EVENT: something that happens at a time. "Meeting at 9pm", "Flight on 15 March at 6:45am"
+    - Preparing for an event is both. Return an array: first the TASK (due when the event starts), then the EVENT. "Prepare slides for the Monday presentation"
+    - Several separate things to do: return an array with one object for each.
 
-    /** True once the model is in memory, i.e. a call costs only inference. */
-    fun isWarm(modelPath: String): Boolean = loadedModelPath == modelPath
+    WORKING OUT THE TIME (IST; the current date and time are given):
+    - Time without a date: today, or tomorrow if that time has passed today.
+    - "Tomorrow" is the next date. "This Friday" or "Friday" is the coming one. "Next Friday" is in the following week, Monday to Sunday.
+    - Date without a year: the next time that date comes.
+    - "This week": Sunday 23:59. "End of day" or "EOD": today 23:59.
+    - Early morning 06:00, morning 09:00, mid-morning 10:30, afternoon 14:00, evening 18:00, night or tonight 21:00, late night 23:00.
+    - No AM or PM: 1 to 6 is PM. 12 is noon. 7 to 11 is AM on another day, and whichever comes next if it is today.
 
-    // Holds the mutex for the *entire* call, not just engine creation: a native engine closed by
-    // reset() while another coroutine is mid-inference is a use-after-close on the JNI side, which
-    // no exception handler here could recover from. A single on-device Engine has no concurrent
-    // inference to lose by serializing.
-    suspend fun <T> use(modelPath: String, context: Context, block: suspend (Engine) -> T): T = mutex.withLock {
-        val current = engine
-        val active = if (current != null && loadedModelPath == modelPath) {
-            current
-        } else {
-            closeEngine()
-            // Loading is one blocking native call that cannot be interrupted. It must therefore not
-            // be cancellable either: a caller that goes away (screen closed) or a timeout would drop
-            // the finished engine on return, leaking gigabytes and making the next call start over.
-            withContext(NonCancellable + Dispatchers.IO) {
-                createEngine(modelPath, context).also {
-                    engine = it
-                    loadedModelPath = modelPath
-                }
-            }
-        }
-        block(active)
-    }
+    FIELDS (leave out any that don't apply):
+    - "primitive_type": "TASK" or "EVENT"
+    - "title": short, without the time
+    - "deadline_timestamp": when it is due or starts, like "2025-04-02T21:00:00+05:30"
+    - "deadline_confidence": 0.0 to 1.0. Below 0.75 if you had to guess.
+    - "event_duration_minutes": events only
+    - "pre_event_profile": events only. "MEETING", "EXAM", "APPOINTMENT", "TRAVEL", "CALL" or "DEADLINE_EVENT"
+    - "clarification_reason": only if the time can't be worked out, and then without deadline_timestamp. "no_deadline_detected" (none given), "vague_temporal_expression" (soon, later), "ambiguous_day_reference" or "morning_passed" (that part of today is over)
+    - "temporal_expression_raw": the words that say when
+    - "category": "ACADEMIC", "PERSONAL", "PROFESSIONAL", "CLUB", "HEALTH", "FINANCIAL" or "OTHER"
+    - "estimated_effort_minutes": how long the work takes
 
-    suspend fun reset() = mutex.withLock { closeEngine() }
+    EXAMPLES, for Wednesday 02 April 2025, 14:35:
+    "Submit the ML assignment by Friday 11:59pm"
+    {"primitive_type":"TASK","title":"Submit the ML assignment","deadline_timestamp":"2025-04-04T23:59:00+05:30","deadline_confidence":0.95,"temporal_expression_raw":"Friday 11:59pm","category":"ACADEMIC","estimated_effort_minutes":120}
 
-    private fun closeEngine() {
-        loadedModelPath = null
-        engine?.close()
-        engine = null
-    }
+    "Prepare slides for Monday presentation"
+    [{"primitive_type":"TASK","title":"Prepare slides","deadline_timestamp":"2025-04-07T09:00:00+05:30","deadline_confidence":0.6,"temporal_expression_raw":"Monday","category":"PROFESSIONAL","estimated_effort_minutes":120},{"primitive_type":"EVENT","title":"Presentation","deadline_timestamp":"2025-04-07T09:00:00+05:30","deadline_confidence":0.6,"event_duration_minutes":60,"pre_event_profile":"MEETING","temporal_expression_raw":"Monday","category":"PROFESSIONAL"}]
 
-    // Neither NPU nor GPU delegate support is guaranteed on every device/vendor/driver
-    // combination — cascades NPU -> GPU -> CPU, using whichever tier actually succeeds. CPU is
-    // the guaranteed-available last resort, with an explicit thread count matching this device's
-    // real core count rather than leaving it null/unspecified.
-    private fun createEngine(modelPath: String, context: Context): Engine {
-        val cacheDir = context.cacheDir.absolutePath
-
-        fun engineConfig(backend: Backend) = EngineConfig(
-            modelPath = modelPath,
-            backend = backend,
-            maxNumTokens = GEMMA_MAX_NUM_TOKENS,
-            cacheDir = cacheDir,
-        )
-
-        val npuLibraryDir = runCatching { context.applicationInfo.nativeLibraryDir }.getOrNull()
-        val npu = npuLibraryDir?.let { tryCreateEngine(engineConfig(Backend.NPU(it))) }
-        if (npu != null) return npu
-
-        val gpu = tryCreateEngine(engineConfig(Backend.GPU()))
-        if (gpu != null) return gpu
-
-        return Engine(
-            engineConfig(Backend.CPU(Runtime.getRuntime().availableProcessors())),
-        ).apply { initialize() }
-    }
-
-    // A failed initialize() still leaves a constructed Engine holding whatever native resources
-    // it managed to allocate before throwing — closing it here (rather than just discarding the
-    // reference via the exception unwinding) avoids leaking that partial native state before the
-    // next backend tier is attempted.
-    private fun tryCreateEngine(config: EngineConfig): Engine? {
-        val engine = runCatching { Engine(config) }.getOrNull() ?: return null
-        return try {
-            engine.initialize()
-            engine
-        } catch (e: Throwable) {
-            runCatching { engine.close() }
-            null
-        }
-    }
-}
-
-private fun Message.asText(): String =
-    contents.contents.filterIsInstance<Content.Text>().joinToString(separator = "") { it.text }
-
-// Every Gemma call site used to cram its entire prompt — static rules/schema/examples AND the
-// per-call task-specific details — into a single plain message via conversation.sendMessage().
-// The SDK has a dedicated system-instruction channel (ConversationConfig.systemInstruction) meant
-// specifically for the static, unchanging half of a prompt; models are commonly tuned to give it
-// different (usually stronger) compliance weight than a same-turn user message, and mixing
-// instructional/schema text into "user" content risks the model treating it as conversation
-// content rather than an instruction. Every call site below now builds its conversation with only
-// the static instructions as the system instruction, sending just the per-call dynamic details as
-// the user message.
-private fun Engine.createConversationWithSystemInstruction(systemInstruction: String): Conversation =
-    createConversation(ConversationConfig(systemInstruction = Contents.of(systemInstruction)))
-
-/**
- * One request/response round with the model, or null if it failed or ran out of time.
- *
- * With [onlyIfWarm] the call is skipped unless the model is already loaded: for suggestions nobody
- * asked for, spending minutes of storage and CPU on a cold load is worse than the default answer.
- */
-private suspend fun askGemma(
-    modelFile: File,
-    context: Context,
-    systemInstruction: String,
-    userMessage: String,
-    onlyIfWarm: Boolean = false,
-): String? {
-    val path = modelFile.absolutePath
-    if (onlyIfWarm && !GemmaEngineHolder.isWarm(path)) return null
-    return try {
-        GemmaEngineHolder.use(path, context) { engine ->
-            engine.createConversationWithSystemInstruction(systemInstruction).use { it.generate(userMessage) }
-        }
-    } catch (e: CancellationException) {
-        // The caller is gone. Swallowing this would carry on doing work for a closed screen.
-        throw e
-    } catch (e: Throwable) {
-        e.printStackTrace()
-        null
-    }
-}
-
-/**
- * sendMessage() blocks in native code and never checks for cancellation, so wrapping it in
- * withTimeout() would only throw the answer away *after* waiting for it in full. Instead a watchdog
- * tells the native side to stop, both on timeout and when the calling coroutine is cancelled.
- */
-@OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class) // CoroutineStart.ATOMIC: the finally block must always run
-private suspend fun Conversation.generate(userMessage: String): String? = coroutineScope {
-    val finished = AtomicBoolean(false)
-    val timedOut = AtomicBoolean(false)
-    val watchdog = launch(Dispatchers.Default, start = CoroutineStart.ATOMIC) {
-        try {
-            delay(GEMMA_INFERENCE_TIMEOUT_MS)
-            timedOut.set(true)
-        } finally {
-            if (!finished.get()) runCatching { cancelProcess() }
-        }
-    }
-    try {
-        val reply = withContext(Dispatchers.IO) {
-            try {
-                sendMessage(userMessage)
-            } finally {
-                finished.set(true)
-            }
-        }
-        if (timedOut.get()) null else reply.asText()
-    } finally {
-        watchdog.cancelAndJoin()
-    }
-}
-
-// Static half of parse()'s prompt — classification rules, temporal resolution rules,
-// time-of-day/AM-PM defaults, the output schema, and worked examples. None of this changes
-// between calls, so it's the system instruction; only the current date/time context and the
-// user's actual input are per-call (see gemmaParse()'s userMessage).
-private val PARSE_SYSTEM_INSTRUCTION = """
-    You are a structured task extraction engine. Your sole job is to parse natural language input and return a valid JSON object conforming to the TaskObject schema. You output only JSON, with no preamble, no explanation, and no markdown.
-
-    INPUT CLASSIFICATION RULES:
-    - EVENT: An event is something that happens at a specific time. Has a start time, not a deadline. Examples: "Meeting at 9pm", "Doctor's appointment on Thursday at 11am", "Flight on 15th March at 6:45am".
-    - TASK: A task is something the user must complete by a future point. Has a deadline. Examples: "Submit assignment by Friday 11:59pm", "Finish client report before Monday".
-    - DERIVED_TASK_EVENT: Preparation/practice for an upcoming moment. Decompose into two linked entities: one EVENT (the presentation/exam/call itself) and one TASK (the preparation work, with the event time as its deadline). Examples: "Prepare slides for the Monday presentation".
-
-    TEMPORAL RESOLUTION RULES:
-    1. Time with no date:
-       - If specified time is > 30 minutes in future -> resolve to today.
-       - If specified time is <= 30 minutes in future -> resolve to today, flag deadline_confidence: 0.6.
-       - If specified time has already passed today -> resolve to tomorrow.
-    2. "Tomorrow": calendar day following current IST date. "Day after tomorrow": two days after it.
-    3. "Tonight"/"This evening": today. "Tonight" defaults to 21:00 IST. "This evening" defaults to 18:00 IST.
-    4. "This morning"/"This afternoon": "This morning" defaults to 09:00 IST. "This afternoon" defaults to 14:00 IST. If already passed, set clarification_needed: true and clarification_reason: "morning_passed".
-    5. Named day:
-       - "This [day]": upcoming occurrence in current week (Mon-Sun). If day passed, set clarification_needed: true.
-       - "Next [day]": occurrence in following week.
-    6. "This week": Sunday 23:59 IST.
-    7. "End of day"/"EOD": today 23:59 IST.
-    8. Explicit date: if no year, assume current year if future, next year if past.
-    9. "Soon"/"Later"/Vague: set clarification_needed: true, clarification_reason: "vague_temporal_expression".
-    10. No temporal expression: set clarification_needed: true, clarification_reason: "no_deadline_detected".
-
-    TIME-OF-DAY DEFAULTS:
-    - Morning: 09:00 IST
-    - Mid-morning: 10:30 IST
-    - Afternoon: 14:00 IST
-    - Evening: 18:00 IST
-    - Tonight/Night: 21:00 IST
-    - Late night: 23:00 IST
-    - Dawn/Early morning: 06:00 IST
-
-    AM/PM INFERENCE:
-    - 1 to 6 with no AM/PM -> PM.
-    - 7 to 11 with no AM/PM -> AM if a morning keyword is present or the date is not today; for today, whichever of AM or PM comes next after the current time.
-    - 12 with no AM/PM -> noon (12pm) unless midnight/raat is present.
-
-    OUTPUT SCHEMA:
-    If type is DERIVED_TASK_EVENT, return a JSON array containing two objects (the TASK first, then the EVENT). For all other types, return a single JSON object.
-    Fields:
-    - "primitive_type": "EVENT", "TASK", or "DERIVED_TASK_EVENT"
-    - "title": string (short title)
-    - "description": string (original input)
-    - "deadline_timestamp": ISO 8601 string with IST offset (e.g. "2025-04-02T21:00:00+05:30") or null (for TASK entities, this is the deadline; for EVENT, same as event_start_time)
-    - "deadline_confidence": float between 0.0 and 1.0
-    - "event_start_time": ISO 8601 string with IST offset or null
-    - "event_duration_minutes": integer or null (e.g., meeting=60, appointment=30, exam=180, call=15)
-    - "pre_event_profile": "MEETING", "EXAM", "APPOINTMENT", "TRAVEL", "CALL", "DEADLINE_EVENT" or null
-    - "clarification_needed": boolean
-    - "clarification_reason": "no_deadline_detected", "vague_temporal_expression", "ambiguous_day_reference", "morning_passed", "ambiguous_am_pm", "date_in_past" or null
-    - "resolved_timezone": "Asia/Kolkata"
-    - "temporal_expression_raw": string or null
-    - "category": "ACADEMIC", "PERSONAL", "PROFESSIONAL", "CLUB", "HEALTH", "FINANCIAL", "OTHER"
-    - "estimated_effort_minutes": integer
-
-    WORKED EXAMPLES:
-    Example 1: "Submit the ML assignment by Friday 11:59pm" (context: Wednesday 02 Apr 2025, 14:35 IST)
-    Output: {"primitive_type":"TASK","title":"Submit the ML assignment","description":"Submit the ML assignment by Friday 11:59pm","deadline_timestamp":"2025-04-04T23:59:00+05:30","deadline_confidence":0.95,"event_start_time":null,"event_duration_minutes":null,"pre_event_profile":null,"clarification_needed":false,"clarification_reason":null,"resolved_timezone":"Asia/Kolkata","temporal_expression_raw":"Friday 11:59pm","category":"ACADEMIC","estimated_effort_minutes":120}
-
-    Example 2: "Meeting at 9pm" (context: Wednesday 02 Apr 2025, 14:35 IST)
-    Output: {"primitive_type":"EVENT","title":"Meeting","description":"Meeting at 9pm","deadline_timestamp":"2025-04-02T21:00:00+05:30","deadline_confidence":0.95,"event_start_time":"2025-04-02T21:00:00+05:30","event_duration_minutes":60,"pre_event_profile":"MEETING","clarification_needed":false,"clarification_reason":null,"resolved_timezone":"Asia/Kolkata","temporal_expression_raw":"9pm","category":"OTHER","estimated_effort_minutes":45}
-
-    Example 3: "Prepare slides for Monday presentation" (context: Wednesday 02 Apr 2025, 14:35 IST)
-    Output: [{"primitive_type":"TASK","title":"Prepare slides","description":"Prepare slides for Monday presentation","deadline_timestamp":"2025-04-07T09:00:00+05:30","deadline_confidence":0.65,"event_start_time":null,"event_duration_minutes":null,"pre_event_profile":null,"clarification_needed":false,"clarification_reason":null,"resolved_timezone":"Asia/Kolkata","temporal_expression_raw":"Monday","category":"PROFESSIONAL","estimated_effort_minutes":120},{"primitive_type":"EVENT","title":"Presentation","description":"Prepare slides for Monday presentation","deadline_timestamp":"2025-04-07T09:00:00+05:30","deadline_confidence":0.65,"event_start_time":"2025-04-07T09:00:00+05:30","event_duration_minutes":60,"pre_event_profile":"MEETING","clarification_needed":false,"clarification_reason":null,"resolved_timezone":"Asia/Kolkata","temporal_expression_raw":"Monday","category":"PROFESSIONAL","estimated_effort_minutes":120}]
+    "Pay the hostel bill"
+    {"primitive_type":"TASK","title":"Pay the hostel bill","clarification_reason":"no_deadline_detected","category":"FINANCIAL","estimated_effort_minutes":10}
 """.trimIndent()
 
 /** Shared by [DefaultTaskParser] and [DefaultTaskSplitter]: is the on-device model actually usable? */
@@ -342,7 +105,7 @@ private fun resolveReadyModelFile(modelState: com.orka.core.model.ModelInstallSt
     val modelFile = modelState.modelPath?.let(::File)
     val ready = modelState.availability == ModelAvailability.READY &&
         modelFile != null &&
-        modelFile.exists() &&
+        modelFile.canRead() &&
         modelFile.length() > MODEL_MIN_VALID_SIZE_BYTES
     return if (ready) modelFile else null
 }
@@ -372,8 +135,8 @@ class DefaultTaskDraftValidator @Inject constructor() : TaskDraftValidator {
 }
 
 class DefaultTaskParser @Inject constructor(
-    @ApplicationContext private val context: Context,
     private val modelInstaller: ModelInstaller,
+    private val languageModel: LanguageModel,
 ) : TaskParser {
     override suspend fun parse(rawInput: String, context: ParserContext): TaskParseResult {
         // Re-checked (cheap: just exists()/length(), no file I/O) rather than trusting
@@ -384,14 +147,17 @@ class DefaultTaskParser @Inject constructor(
         val regexDrafts = FallbackTaskParser.parse(rawInput, context.now)
         val modelDrafts = modelFile?.let { gemmaParse(rawInput, context, it) }
             ?.let { flagTimeDisagreement(it, reference = regexDrafts.first()) }
-        val finalDrafts = modelDrafts ?: regexDrafts
-
-        return TaskParseResult(
-            draft = finalDrafts.first(),
-            linkedDrafts = finalDrafts,
-            issues = buildIssues(finalDrafts),
-        )
+        return resultOf(modelDrafts ?: regexDrafts)
     }
+
+    override suspend fun parseQuickly(rawInput: String, context: ParserContext): TaskParseResult =
+        resultOf(FallbackTaskParser.parse(rawInput, context.now))
+
+    private fun resultOf(drafts: List<TaskDraft>) = TaskParseResult(
+        draft = drafts.first(),
+        linkedDrafts = drafts,
+        issues = buildIssues(drafts),
+    )
 
     private suspend fun gemmaParse(
         rawInput: String,
@@ -411,7 +177,7 @@ class DefaultTaskParser @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        return askGemma(modelFile, context, PARSE_SYSTEM_INSTRUCTION, userMessage)
+        return languageModel.ask(modelFile.absolutePath, PARSE_SYSTEM_INSTRUCTION, userMessage)
             ?.let { parseGemmaTaskResponse(it, rawInput, parserContext.now.toInstant()) }
     }
 
@@ -440,14 +206,6 @@ class DefaultTaskParser @Inject constructor(
     }
 }
 
-@Serializable
-private data class LlmTaskSplit(
-    val first_title: String,
-    val first_effort_minutes: Int,
-    val second_title: String,
-    val second_effort_minutes: Int,
-)
-
 private val SPLIT_SYSTEM_INSTRUCTION = """
     You are a task-planning assistant. Split ONE task into exactly two smaller, concrete
     sub-tasks that together accomplish the original task. Respond with ONLY a JSON object,
@@ -473,8 +231,8 @@ private val SPLIT_SYSTEM_INSTRUCTION = """
  * like [DefaultTaskParser] falls back to regex parsing.
  */
 class DefaultTaskSplitter @Inject constructor(
-    @ApplicationContext private val context: Context,
     private val modelInstaller: ModelInstaller,
+    private val languageModel: LanguageModel,
 ) : TaskSplitter {
     override suspend fun suggestSplit(task: Task): TaskSplitSuggestion? {
         val modelFile = resolveReadyModelFile(modelInstaller.installBundledModelIfAvailable()) ?: return null
@@ -488,37 +246,24 @@ class DefaultTaskSplitter @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        return askGemma(modelFile, context, SPLIT_SYSTEM_INSTRUCTION, userMessage)
+        return languageModel.ask(modelFile.absolutePath, SPLIT_SYSTEM_INSTRUCTION, userMessage)
             ?.let { parseSplitResponse(it, task.estimatedEffortMinutes) }
     }
 
 }
 
 internal fun parseSplitResponse(response: String, totalEffort: Int): TaskSplitSuggestion? {
-    val parsed = decodeOrNull<LlmTaskSplit>(response) ?: return null
-    if (parsed.first_title.isBlank() || parsed.second_title.isBlank()) return null
-    if (parsed.first_effort_minutes <= 0 || parsed.second_effort_minutes <= 0) return null
-    // Sanity-check the model didn't wildly invent a total unrelated to the real one
-    // (e.g. hallucinating minutes that don't reflect the task's actual scope).
-    val suggestedTotal = parsed.first_effort_minutes.toLong() + parsed.second_effort_minutes
+    val answer = objectWith(response, "first_title", "second_title") ?: return null
+    val firstTitle = answer.text("first_title")?.take(80) ?: return null
+    val secondTitle = answer.text("second_title")?.take(80) ?: return null
+    val firstEffort = answer.wholeNumber("first_effort_minutes") ?: return null
+    val secondEffort = answer.wholeNumber("second_effort_minutes") ?: return null
+    if (firstEffort <= 0 || secondEffort <= 0) return null
+    // A total far from the real one means the model lost track of what it was splitting.
+    val suggestedTotal = firstEffort.toLong() + secondEffort
     if (suggestedTotal < totalEffort / 4 || suggestedTotal > totalEffort * 4L) return null
-
-    return TaskSplitSuggestion(
-        firstTitle = parsed.first_title.take(80),
-        firstEffortMinutes = parsed.first_effort_minutes,
-        secondTitle = parsed.second_title.take(80),
-        secondEffortMinutes = parsed.second_effort_minutes,
-    )
+    return TaskSplitSuggestion(firstTitle, firstEffort, secondTitle, secondEffort)
 }
-
-private inline fun <reified T> decodeOrNull(response: String): T? =
-    extractJson(response)?.let { json -> runCatching { gemmaJson.decodeFromString<T>(json) }.getOrNull() }
-
-@Serializable
-private data class LlmReschedule(
-    val new_deadline: String,
-    val reason: String,
-)
 
 private val RESCHEDULE_SYSTEM_INSTRUCTION = """
     You are a scheduling assistant. A task needs to be rescheduled to a realistic future
@@ -547,8 +292,8 @@ private val RESCHEDULE_SYSTEM_INSTRUCTION = """
  * doesn't parse, or lands somewhere implausible (in the past, or absurdly far out).
  */
 class DefaultTaskRescheduleAdvisor @Inject constructor(
-    @ApplicationContext private val context: Context,
     private val modelInstaller: ModelInstaller,
+    private val languageModel: LanguageModel,
 ) : TaskRescheduleAdvisor {
     override suspend fun suggestReschedule(task: Task, profile: BehaviorProfile): RescheduleSuggestion? {
         val modelFile = resolveReadyModelFile(modelInstaller.installBundledModelIfAvailable()) ?: return null
@@ -566,27 +311,23 @@ class DefaultTaskRescheduleAdvisor @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        return askGemma(modelFile, context, RESCHEDULE_SYSTEM_INSTRUCTION, userMessage)
+        return languageModel.ask(modelFile.absolutePath, RESCHEDULE_SYSTEM_INSTRUCTION, userMessage)
             ?.let { parseRescheduleResponse(it, task.deadline, Instant.now()) }
     }
 
 }
 
 internal fun parseRescheduleResponse(response: String, originalDeadline: Instant, now: Instant): RescheduleSuggestion? {
-    val parsed = decodeOrNull<LlmReschedule>(response) ?: return null
-    val newDeadline = parseModelTimestamp(parsed.new_deadline) ?: return null
+    val answer = objectWith(response, "new_deadline") ?: return null
+    val newDeadline = parseModelTimestamp(answer.text("new_deadline")) ?: return null
 
     // Must be a real reschedule into a sane future window, not a hallucinated time in the past or
     // absurdly far out. Measured from today for tasks that are already long overdue.
     if (newDeadline.isBefore(now.plusSeconds(60))) return null
     if (newDeadline.isAfter(maxOf(originalDeadline, now).plus(Duration.ofDays(14)))) return null
-    if (parsed.reason.isBlank()) return null
-
-    return RescheduleSuggestion(newDeadline = newDeadline, reason = parsed.reason.take(120))
+    // The time is the suggestion; a missing reason is no ground to throw it away.
+    return RescheduleSuggestion(newDeadline = newDeadline, reason = answer.text("reason").orEmpty().take(120))
 }
-
-@Serializable
-private data class LlmSnoozeMinutes(val snooze_minutes: Int)
 
 private const val SHORT_SNOOZE_MIN_MINUTES = 5
 private const val SHORT_SNOOZE_MAX_MINUTES = 120
@@ -601,8 +342,8 @@ private const val LONG_SNOOZE_MAX_MINUTES = 360
  * caller's fixed default whenever the model isn't ready or its answer falls outside those bounds.
  */
 class DefaultTaskSnoozeAdvisor @Inject constructor(
-    @ApplicationContext private val context: Context,
     private val modelInstaller: ModelInstaller,
+    private val languageModel: LanguageModel,
 ) : TaskSnoozeAdvisor {
     override suspend fun suggestSnoozeMinutes(task: Task, isLongSnooze: Boolean): Int? {
         val modelFile = resolveReadyModelFile(modelInstaller.installBundledModelIfAvailable()) ?: return null
@@ -637,15 +378,11 @@ class DefaultTaskSnoozeAdvisor @Inject constructor(
         """.trimIndent()
 
         // Runs on every alarm without being asked for, so it must never trigger a cold model load.
-        return askGemma(modelFile, context, systemInstruction, userMessage, onlyIfWarm = true)
-            ?.let { reply -> decodeOrNull<LlmSnoozeMinutes>(reply) }
-            ?.snooze_minutes
+        return languageModel.ask(modelFile.absolutePath, systemInstruction, userMessage, isSuggestion = true)
+            ?.let { reply -> objectWith(reply, "snooze_minutes")?.wholeNumber("snooze_minutes") }
             ?.takeIf { it in minMinutes..maxMinutes }
     }
 }
-
-@Serializable
-private data class LlmClarificationDeadline(val deadline: String)
 
 private val CLARIFICATION_SYSTEM_INSTRUCTION = """
     You are a scheduling assistant. The task below has no clear deadline. Suggest ONE
@@ -666,8 +403,8 @@ private val CLARIFICATION_SYSTEM_INSTRUCTION = """
  * deterministic choice available regardless of whether this succeeds.
  */
 class DefaultTaskClarificationAdvisor @Inject constructor(
-    @ApplicationContext private val context: Context,
     private val modelInstaller: ModelInstaller,
+    private val languageModel: LanguageModel,
 ) : TaskClarificationAdvisor {
     override suspend fun suggestDeadline(draft: TaskDraft): Instant? {
         val modelFile = resolveReadyModelFile(modelInstaller.installBundledModelIfAvailable()) ?: return null
@@ -683,8 +420,8 @@ class DefaultTaskClarificationAdvisor @Inject constructor(
             Output JSON:
         """.trimIndent()
 
-        val reply = askGemma(modelFile, context, CLARIFICATION_SYSTEM_INSTRUCTION, userMessage) ?: return null
-        val deadline = parseModelTimestamp(decodeOrNull<LlmClarificationDeadline>(reply)?.deadline) ?: return null
+        val reply = languageModel.ask(modelFile.absolutePath, CLARIFICATION_SYSTEM_INSTRUCTION, userMessage, isSuggestion = true) ?: return null
+        val deadline = parseModelTimestamp(objectWith(reply, "deadline")?.text("deadline")) ?: return null
         val now = Instant.now()
         return deadline.takeIf { it.isAfter(now.plusSeconds(60)) && it.isBefore(now.plus(Duration.ofDays(30))) }
     }
@@ -693,6 +430,7 @@ class DefaultTaskClarificationAdvisor @Inject constructor(
 @Singleton
 class CompanionKitModelInstaller @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val languageModel: LanguageModel,
 ) : ModelInstaller {
     private val modelDirectory = File(context.filesDir, "model").apply { mkdirs() }
     private val installMutex = Mutex()
@@ -705,7 +443,7 @@ class CompanionKitModelInstaller @Inject constructor(
         }
     }
 
-    override fun observeState(): Flow<ModelInstallState> = state.asStateFlow()
+    override fun observeState(): Flow<ModelInstallState> = combine(state, languageModel.status) { file, engine -> file.copy(engine = engine) }
 
     /**
      * Detects a model made available on the device without repackaging it into the APK:
@@ -730,7 +468,7 @@ class CompanionKitModelInstaller @Inject constructor(
                 }
 
                 val importedCopy = installedModelFile()
-                if (importedCopy.exists() && importedCopy.length() > MODEL_MIN_VALID_SIZE_BYTES) {
+                if (importedCopy.canRead() && importedCopy.length() > MODEL_MIN_VALID_SIZE_BYTES) {
                     return@withLock ModelInstallState(
                         availability = ModelAvailability.READY,
                         modelPath = importedCopy.absolutePath,
@@ -740,7 +478,7 @@ class CompanionKitModelInstaller @Inject constructor(
                 }
 
                 val pushed = pushedModelFile()
-                if (!pushed.exists() || pushed.length() <= MODEL_MIN_VALID_SIZE_BYTES) {
+                if (!pushed.canRead() || pushed.length() <= MODEL_MIN_VALID_SIZE_BYTES) {
                     return@withLock ModelInstallState(
                         availability = ModelAvailability.NOT_INSTALLED,
                         message = "Push the model once via: adb push $MODEL_FILE_NAME ${pushed.path}",
@@ -777,7 +515,7 @@ class CompanionKitModelInstaller @Inject constructor(
         } else {
             File(DEVICE_PUSHED_MODEL_DIR, configuredName)
         }
-        return candidate.takeIf { it.exists() && it.length() > MODEL_MIN_VALID_SIZE_BYTES }
+        return candidate.takeIf { it.canRead() && it.length() > MODEL_MIN_VALID_SIZE_BYTES }
     }
 
     override suspend fun installFromCompanionKit(
@@ -794,7 +532,7 @@ class CompanionKitModelInstaller @Inject constructor(
 
                 return@withLock runCatching {
                     val target = installedModelFile()
-                    GemmaEngineHolder.reset()
+                    languageModel.unload()
                     source.copyTo(target, overwrite = true)
                     val checksum = sha256(target)
                     if (expectedChecksum != null && checksum != expectedChecksum) {
@@ -817,22 +555,16 @@ class CompanionKitModelInstaller @Inject constructor(
     }
 
     override suspend fun reset() {
-        GemmaEngineHolder.reset()
+        languageModel.unload()
         installMutex.withLock { installedModelFile().delete() }
         // A model pushed to /data/local/tmp is still there and will be used by the next parse, so
         // report what is actually available rather than a "not installed" that isn't true.
         installBundledModelIfAvailable()
     }
 
-    override suspend fun warmUp() {
+    override suspend fun warmUp(retry: Boolean) {
         val modelFile = resolveReadyModelFile(installBundledModelIfAvailable()) ?: return
-        try {
-            GemmaEngineHolder.use(modelFile.absolutePath, context) { /* engine creation itself is the point */ }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            e.printStackTrace()
-        }
+        languageModel.load(modelFile.absolutePath, retry)
     }
 
     private fun installedModelFile(): File = File(modelDirectory, MODEL_FILE_NAME)
@@ -871,6 +603,9 @@ abstract class ParserBindingsModule {
 
     @Binds
     abstract fun bindModelInstaller(impl: CompanionKitModelInstaller): ModelInstaller
+
+    @Binds
+    abstract fun bindModelLoader(impl: LiteRtModelLoader): ModelLoader
 
     @Binds
     abstract fun bindTaskSplitter(impl: DefaultTaskSplitter): TaskSplitter

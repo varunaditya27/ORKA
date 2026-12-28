@@ -1,7 +1,7 @@
 package com.orka.feature.taskdetail
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -42,10 +43,10 @@ import com.orka.core.common.displayName
 import com.orka.core.designsystem.BarSpace
 import com.orka.core.designsystem.FactRow
 import com.orka.core.designsystem.LitHeader
+import com.orka.core.designsystem.MoveChoices
 import com.orka.core.designsystem.OrkaAbyss
 import com.orka.core.designsystem.OrkaActionButton
 import com.orka.core.designsystem.OrkaButtonPair
-import com.orka.core.designsystem.OrkaCyan
 import com.orka.core.designsystem.OrkaMist
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
@@ -76,6 +77,7 @@ import java.time.Instant
 import java.time.ZoneId
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -88,8 +90,9 @@ data class TaskDetailUiState(
     val task: Task? = null,
     val interactions: List<InteractionEvent> = emptyList(),
     val reminders: List<com.orka.core.model.ReminderEvent> = emptyList(),
-    val rescheduleMessage: String? = null,
     val isProcessingAction: Boolean = false,
+    val isFindingTime: Boolean = false,
+    val proposal: RescheduleSuggestion? = null,
 )
 
 @HiltViewModel
@@ -100,24 +103,27 @@ class TaskDetailViewModel @Inject constructor(
     private val taskRescheduleAdvisor: TaskRescheduleAdvisor,
 ) : ViewModel() {
     private val taskId = MutableStateFlow<String?>(null)
-    private val rescheduleMessage = MutableStateFlow<String?>(null)
     private val isProcessingAction = MutableStateFlow(false)
+    private val isFindingTime = MutableStateFlow(false)
+    private val proposal = MutableStateFlow<RescheduleSuggestion?>(null)
+    private var findingTime: Job? = null
 
     val uiState = taskId.filterNotNull().flatMapLatest { id ->
         combine(
             taskRepository.observeTask(id),
             taskRepository.observeInteractions(id),
             taskRepository.observeReminders(id),
-            rescheduleMessage,
             isProcessingAction,
-        ) { task, interactions, reminders, message, isProcessing ->
+            combine(isFindingTime, proposal, ::Pair),
+        ) { task, interactions, reminders, isProcessing, (isFinding, proposed) ->
             TaskDetailUiState(
                 task = task,
                 interactions = interactions,
                 // The table also keeps fired and missed reminders as history.
                 reminders = reminders.filter { it.status == ReminderStatus.SCHEDULED && it.scheduledTime.isAfter(Instant.now()) },
-                rescheduleMessage = message,
                 isProcessingAction = isProcessing,
+                isFindingTime = isFinding,
+                proposal = proposed,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskDetailUiState())
@@ -133,6 +139,7 @@ class TaskDetailViewModel @Inject constructor(
         // behavior profile learner for a single actual tap — mirrors the guard already applied
         // to Capture's confirmDraft() and Alarm's splitTask().
         if (isProcessingAction.value) return
+        dropSuggestion()
         isProcessingAction.value = true
         viewModelScope.launch {
             try {
@@ -147,26 +154,44 @@ class TaskDetailViewModel @Inject constructor(
         }
     }
 
-    /** Moves the task to [newDeadline], or to a suggested one when none was picked. */
-    fun reschedule(newDeadline: Instant? = null) {
+    /** Works out a better time and shows it for approval; the task stays where it is until then. */
+    fun suggestTime() {
+        val task = uiState.value.task ?: return
+        if (isProcessingAction.value || isFindingTime.value) return
+        isFindingTime.value = true
+        findingTime = viewModelScope.launch {
+            try {
+                proposal.value = suggestReschedule(task, behaviorProfileRepository.getProfile())
+                    ?: RescheduleSuggestion(defaultRescheduleDeadline(task, Instant.now()), reason = "")
+            } finally {
+                isFindingTime.value = false
+            }
+        }
+    }
+
+    fun dropSuggestion() {
+        findingTime?.cancel()
+        isFindingTime.value = false
+        proposal.value = null
+    }
+
+    fun reschedule(newDeadline: Instant) {
         val task = uiState.value.task ?: return
         if (isProcessingAction.value) return
-        if (newDeadline != null && !newDeadline.isAfter(Instant.now())) {
-            rescheduleMessage.value = "Pick a time in the future."
+        // The picker refuses past times, but a suggestion can be left on screen until it is one.
+        if (!newDeadline.isAfter(Instant.now())) {
+            dropSuggestion()
+            suggestTime()
             return
         }
         isProcessingAction.value = true
+        findingTime?.cancel()
         viewModelScope.launch {
             try {
-                rescheduleMessage.value = null
-                val profile = behaviorProfileRepository.getProfile()
-                // Prefer a deadline that respects the user's actual productive hours over blindly
-                // repeating the same time-of-day that was already missed once.
-                val suggestion = if (newDeadline == null) suggestReschedule(task, profile) else null
                 val updatedTask = schedulerOrchestrator.reschedule(
                     task = task,
-                    newDeadline = newDeadline ?: suggestion?.newDeadline ?: defaultRescheduleDeadline(task, Instant.now()),
-                    profile = profile,
+                    newDeadline = newDeadline,
+                    profile = behaviorProfileRepository.getProfile(),
                     history = uiState.value.interactions,
                 )
                 // Without this, a reschedule initiated from TaskDetail (unlike the same action on
@@ -175,8 +200,7 @@ class TaskDetailViewModel @Inject constructor(
                 val event = InteractionEvent(taskId = updatedTask.id, type = InteractionType.RESCHEDULE)
                 taskRepository.recordInteraction(event)
                 behaviorProfileRepository.updateFromInteraction(updatedTask, event)
-                // The new time is already the biggest thing on screen; only the why is news.
-                rescheduleMessage.value = suggestion?.reason
+                dropSuggestion()
             } finally {
                 isProcessingAction.value = false
             }
@@ -218,6 +242,7 @@ class TaskDetailViewModel @Inject constructor(
     fun dismissTask() {
         val task = uiState.value.task ?: return
         if (isProcessingAction.value) return
+        dropSuggestion()
         isProcessingAction.value = true
         viewModelScope.launch {
             try {
@@ -349,25 +374,40 @@ private fun TaskHero(task: Task?, now: Instant, onBack: () -> Unit) {
 
 @Composable
 private fun TaskActions(task: Task, state: TaskDetailUiState, viewModel: TaskDetailViewModel, modifier: Modifier = Modifier) {
-    val pickTime = rememberDateTimePicker { viewModel.reschedule(it) }
-    Column(
-        modifier.padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(OrkaSpacing.sm),
-    ) {
-        OrkaActionButton("Mark done", ActionEmphasis.PRIMARY, enabled = !state.isProcessingAction, onClick = viewModel::markDone)
-        OrkaButtonPair(
-            first = {
-                OrkaActionButton("Suggest a time", ActionEmphasis.SECONDARY, it, enabled = !state.isProcessingAction) { viewModel.reschedule() }
-            },
-            second = {
-                OrkaActionButton("Pick a time", ActionEmphasis.SECONDARY, it, enabled = !state.isProcessingAction) {
-                    pickTime(maxOf(task.deadline, Instant.now()).atZone(ZoneId.systemDefault()))
-                }
-            },
-        )
-        OrkaActionButton("Cancel task", ActionEmphasis.TERTIARY, enabled = !state.isProcessingAction, onClick = viewModel::dismissTask)
-        AnimatedVisibility(state.rescheduleMessage != null) {
-            Text(state.rescheduleMessage.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = OrkaCyan)
+    val pickTime = rememberDateTimePicker(viewModel::reschedule)
+    val moving = state.isFindingTime || state.proposal != null
+    BackHandler(enabled = moving, onBack = viewModel::dropSuggestion)
+    AnimatedContent(
+        targetState = moving,
+        modifier = modifier,
+        transitionSpec = { (fadeIn(tween(220, 90)) + slideInVertically(tween(260)) { it / 8 }) togetherWith fadeOut(tween(90)) },
+        label = "actions",
+    ) { showMove ->
+        Column(
+            Modifier.padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (showMove) {
+                MoveChoices(
+                    suggested = state.proposal?.newDeadline,
+                    reason = state.proposal?.reason.orEmpty(),
+                    pickFrom = task.deadline,
+                    enabled = !state.isProcessingAction,
+                    onMove = viewModel::reschedule,
+                    onBack = viewModel::dropSuggestion,
+                )
+            } else {
+                OrkaActionButton("Mark done", ActionEmphasis.PRIMARY, enabled = !state.isProcessingAction, onClick = viewModel::markDone)
+                OrkaButtonPair(
+                    first = { OrkaActionButton("Suggest a time", ActionEmphasis.SECONDARY, it, enabled = !state.isProcessingAction, onClick = viewModel::suggestTime) },
+                    second = {
+                        OrkaActionButton("Pick a time", ActionEmphasis.SECONDARY, it, enabled = !state.isProcessingAction) {
+                            pickTime(maxOf(task.deadline, Instant.now()).atZone(ZoneId.systemDefault()))
+                        }
+                    },
+                )
+                OrkaActionButton("Cancel task", ActionEmphasis.TERTIARY, enabled = !state.isProcessingAction, onClick = viewModel::dismissTask)
+            }
         }
     }
 }

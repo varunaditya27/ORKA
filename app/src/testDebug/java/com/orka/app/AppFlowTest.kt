@@ -2,17 +2,16 @@ package com.orka.app
 
 import android.app.AlarmManager
 import android.app.NotificationManager
-import android.content.Context
-import android.content.Intent
+import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.media.AudioAttributes
 import android.os.PowerManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -22,22 +21,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
-import androidx.test.core.app.ActivityScenario
-import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
-import com.orka.core.model.ReminderEvent
-import com.orka.core.model.ReminderStatus
-import com.orka.core.model.Task
-import com.orka.core.model.TaskCategory
-import com.orka.data.execution.OrkaAlarmReceiver
-import dagger.hilt.android.EntryPointAccessors
+import com.orka.core.model.PrimitiveType
+import com.orka.core.model.TaskStatus
 import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.runBlocking
-import org.junit.After
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -49,102 +39,7 @@ import org.robolectric.shadows.ShadowLooper
  * capture -> alarm -> act loop is checked by `./gradlew test` without a connected device.
  */
 @RunWith(RobolectricTestRunner::class)
-class AppFlowTest {
-    @get:Rule
-    val compose = createEmptyComposeRule()
-
-    private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val graph = EntryPointAccessors.fromApplication(context, DebugGraph::class.java)
-    private val notifications = context.getSystemService(NotificationManager::class.java)
-    private var scenario: ActivityScenario<*>? = null
-
-    @Before
-    fun setUp() = runBlocking { graph.settings().update { it.copy(onboardingCompleted = true) } }
-
-    @After
-    fun tearDown() {
-        scenario?.close()
-    }
-
-    private fun exists(text: String, substring: Boolean = false) =
-        compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty()
-
-    private fun waitFor(text: String, substring: Boolean = false) = waitUntil("'$text' on screen") { exists(text, substring) }
-
-    /** Work hops between Room's threads and the main looper, which Robolectric only runs on request. */
-    private fun waitUntil(what: String, timeoutMillis: Long = 15_000, condition: () -> Boolean) {
-        val end = System.currentTimeMillis() + timeoutMillis
-        while (!condition()) {
-            if (System.currentTimeMillis() > end) throw AssertionError("Timed out waiting for $what")
-            ShadowLooper.idleMainLooper()
-            compose.waitForIdle()
-            Thread.sleep(20)
-        }
-    }
-
-    private fun openMain(reminderId: String? = null) {
-        scenario = ActivityScenario.launch<MainActivity>(
-            Intent(context, MainActivity::class.java).putExtra("reminder_id", reminderId),
-        )
-    }
-
-    private fun openAlarm(reminderId: String) {
-        scenario = ActivityScenario.launch<AlarmActivity>(
-            Intent(context, AlarmActivity::class.java).putExtra("reminder_id", reminderId),
-        )
-    }
-
-    private fun seedTask(title: String, dueIn: Duration = Duration.ofHours(10)): Task = runBlocking {
-        graph.tasks().upsertTask(
-            Task(
-                rawInput = title,
-                title = title,
-                deadline = Instant.now().plus(dueIn).truncatedTo(ChronoUnit.MILLIS),
-                deadlineConfidence = 1f,
-                category = TaskCategory.ACADEMIC,
-                estimatedEffortMinutes = 30,
-                urgencyScore = 4f,
-            ),
-        )
-    }
-
-    private fun seedReminder(task: Task, at: Instant, status: ReminderStatus = ReminderStatus.SCHEDULED): ReminderEvent {
-        val reminder = ReminderEvent(taskId = task.id, scheduledTime = at, sequenceNumber = 1, alarmManagerId = at.hashCode(), status = status)
-        runBlocking {
-            val existing = graph.tasks().getAllScheduledReminders().filter { it.taskId == task.id }
-            graph.tasks().replaceReminders(task.id, existing + reminder)
-        }
-        return reminder
-    }
-
-    private fun fire(reminderId: String) {
-        val before = System.currentTimeMillis()
-        OrkaAlarmReceiver().onReceive(
-            context,
-            Intent(context, OrkaAlarmReceiver::class.java)
-                .setAction("com.orka.app.ALARM_TRIGGERED").putExtra("reminder_id", reminderId),
-        )
-        while (System.currentTimeMillis() - before < 1_500) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(25)
-        }
-    }
-
-    private fun openCapture() {
-        waitUntil("the New task button") { compose.onAllNodesWithContentDescription("New task").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription("New task").performClick()
-        waitFor("Next")
-    }
-
-    private fun captureTask(text: String) {
-        openCapture()
-        compose.onNode(hasSetTextAction()).performTextInput(text)
-        compose.onNodeWithText("Next").performClick()
-        waitFor("Save task")
-        compose.onNodeWithText("Save task").performClick()
-        waitFor("Suggest a time")
-    }
-
+class AppFlowTest : AppHarness() {
     @Test
     fun backFromTheNewTaskShowsItInTheList() {
         openMain()
@@ -345,5 +240,45 @@ class AppFlowTest {
         }
         assertThat(runBlocking { graph.tasks().getReminder(upcoming.id) }!!.scheduledTime.toEpochMilli())
             .isEqualTo(upcoming.scheduledTime.toEpochMilli())
+    }
+
+    @Test
+    fun aMeetingThatHasBeenHeldIsOverNotLate() {
+        val start = Instant.now().minus(Duration.ofHours(3)).truncatedTo(ChronoUnit.MILLIS)
+        val meeting = seedTask("Standup", dueIn = Duration.ofHours(-3))
+            .copy(primitiveType = PrimitiveType.EVENT, eventStartTime = start, eventDurationMinutes = 30, deadline = start)
+        val running = meeting.copy(id = "running", title = "Workshop", eventDurationMinutes = 300)
+        val late = seedTask("Pay fees", dueIn = Duration.ofHours(-3))
+        runBlocking {
+            graph.tasks().upsertTask(meeting)
+            graph.tasks().upsertTask(running)
+        }
+        openMain()
+        waitFor("Pay fees")
+        waitUntil("the meeting to go") { !exists("Standup") }
+        waitFor("Workshop")
+        runBlocking {
+            assertThat(graph.tasks().getTask(meeting.id)!!.status).isEqualTo(TaskStatus.COMPLETED)
+            assertThat(graph.tasks().getTask(late.id)!!.status).isEqualTo(TaskStatus.OVERDUE)
+        }
+    }
+
+    @Test
+    fun theAlarmRingsAndItsNotificationLeadsToEveryAnswer() {
+        val reminder = seedReminder(seedTask("Pay fees"), Instant.now().minusSeconds(1))
+        fire(reminder.id)
+        val notification = shadowOf(notifications).allNotifications.single()
+        val channel = notifications.getNotificationChannel(notification.channelId)
+        assertThat(channel.importance).isEqualTo(NotificationManager.IMPORTANCE_HIGH)
+        assertThat(channel.audioAttributes.usage).isEqualTo(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+        assertThat(channel.vibrationPattern.toList()).hasSize(8)
+        assertThat(shadowOf(notification.contentIntent).savedIntent.action).isEqualTo("com.orka.app.action.SHOW_ALARM")
+    }
+
+    /** On a task stack of its own, or answering would drop the user in ORKA instead of where they were. */
+    @Test
+    fun theAlarmScreenDoesNotDragTheAppIntoView() {
+        val info = context.packageManager.getActivityInfo(ComponentName(context, AlarmActivity::class.java), 0)
+        assertThat(info.taskAffinity.orEmpty()).isNotEqualTo(context.packageName)
     }
 }

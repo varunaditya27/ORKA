@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
@@ -40,9 +42,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-internal const val ORKA_ALARM_CHANNEL_ID = "orka_alarm"
+// A channel's sound can't be changed once it exists, hence the new name.
+internal const val ORKA_ALARM_CHANNEL_ID = "orka_ringing_alarm"
+private const val OLD_ALARM_CHANNEL_ID = "orka_alarm"
 private const val ORKA_ALARM_ACTION = "com.orka.app.ALARM_TRIGGERED"
-private const val ORKA_OPEN_APP_ACTION = "com.orka.app.action.OPEN_APP"
 private const val ORKA_SHOW_ALARM_ACTION = "com.orka.app.action.SHOW_ALARM"
 
 /** The receiver posts, the alarm screen and the registrar cancel: all three must agree on the id. */
@@ -110,7 +113,7 @@ class AlarmManagerRegistrar @Inject constructor(
     private val taskRepository: TaskRepository,
 ) : AlarmRegistrar {
     init {
-        createChannel()
+        createAlarmChannel(notificationManager)
     }
 
     override suspend fun register(reminders: List<ReminderEvent>) {
@@ -212,19 +215,27 @@ class AlarmManagerRegistrar @Inject constructor(
         registryDao.getAll().filter { it.reminderId !in armedIds }.forEach { registryDao.deleteByReminder(it.reminderId) }
         register(toArm)
     }
+}
 
-    private fun createChannel() {
-        val channel = NotificationChannel(
-            ORKA_ALARM_CHANNEL_ID,
-            "Alarms",
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "Rings when a task needs you"
-            enableVibration(true)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        }
-        notificationManager.createNotificationChannel(channel)
+/** Also from the receiver: an alarm posted before its channel exists is dropped without a word. */
+private fun createAlarmChannel(notificationManager: NotificationManager) {
+    val channel = NotificationChannel(
+        ORKA_ALARM_CHANNEL_ID,
+        "Alarms",
+        NotificationManager.IMPORTANCE_HIGH,
+    ).apply {
+        description = "Rings when a task needs you"
+        enableVibration(true)
+        vibrationPattern = longArrayOf(0, 700, 400, 700, 400, 700, 400, 700)
+        // Rings like a call rather than pinging like a message, until it is answered or the
+        // tone ends. As with a call, a phone on vibrate only vibrates and a silent one stays silent.
+        val tone = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        setSound(tone, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
     }
+    notificationManager.createNotificationChannel(channel)
+    notificationManager.deleteNotificationChannel(OLD_ALARM_CHANNEL_ID)
 }
 
 /** The logo's blue, for the icon in the notification shade. */
@@ -252,18 +263,6 @@ class OrkaAlarmReceiver : BroadcastReceiver() {
                     fullScreenIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
-                val openAppIntent = PendingIntent.getActivity(
-                    context,
-                    reminderId.hashCode() + 1,
-                    // Carries reminder_id so MainActivity can navigate straight to this task's detail
-                    // screen — without it, tapping the notification body (the fallback path when the
-                    // full-screen intent above gets refused by background-activity-start restrictions)
-                    // just opened the app to whatever its default tab was, with no link back to the task
-                    // the notification was actually about.
-                    Intent(ORKA_OPEN_APP_ACTION).setPackage(context.packageName).putExtra("reminder_id", reminderId),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-
                 val notification = NotificationCompat.Builder(context, ORKA_ALARM_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_notification_orka)
                     .setColor(ORKA_BLUE)
@@ -272,11 +271,14 @@ class OrkaAlarmReceiver : BroadcastReceiver() {
                     .setCategory(NotificationCompat.CATEGORY_ALARM)
                     .setAutoCancel(false)
                     .setOngoing(true)
-                    .setContentIntent(openAppIntent)
+                    // Every answer is on the alarm screen, "Got it" included. The task's own page
+                    // has no way to silence this without finishing or moving the task.
+                    .setContentIntent(pendingFullScreen)
                     .setFullScreenIntent(pendingFullScreen, true)
                     .build()
 
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                createAlarmChannel(manager)
                 manager.notify(reminderNotificationId(reminderId), notification)
 
                 // setFullScreenIntent() above is the OS-sanctioned way to force this open, and is all

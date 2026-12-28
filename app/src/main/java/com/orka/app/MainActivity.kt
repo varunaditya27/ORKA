@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavBackStackEntry
@@ -239,19 +240,18 @@ data class RootUiState(
 @HiltViewModel
 class RootViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
-    modelInstaller: ModelInstaller,
+    private val modelInstaller: ModelInstaller,
     private val taskRepository: TaskRepository,
     private val alarmRegistrar: AlarmRegistrar,
 ) : ViewModel() {
 
-    init {
+    /**
+     * Every time the app comes to the front, not just when its process starts: that can be days ago.
+     */
+    fun catchUp() {
         viewModelScope.launch {
-            modelInstaller.installBundledModelIfAvailable()
-            // Loads the model into memory now, in the background, rather than paying that same
-            // cost (which real-device testing showed can run into minutes for a model this size)
-            // the first time the user actually taps Next. By the time they've described a task
-            // and tapped the button, this has had a head start — best case it's already warm and
-            // that tap only pays real inference latency.
+            // Has the model in memory by the time the first task has been typed. Costs nothing if
+            // it already is, or if it is known not to run here.
             modelInstaller.warmUp()
         }
         viewModelScope.launch {
@@ -261,13 +261,13 @@ class RootViewModel @Inject constructor(
             // the app's alarms without sending any broadcast it could react to.
             try {
                 alarmRegistrar.refreshAll()
+                taskRepository.markOverdueTasks(Instant.now())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Never worth failing to open the app over; the periodic worker tries again.
                 e.printStackTrace()
             }
-            taskRepository.markOverdueTasks(Instant.now())
         }
     }
 
@@ -289,6 +289,10 @@ fun OrkaApp(
     pendingReminderId: androidx.compose.runtime.MutableState<String?>? = null,
     viewModel: RootViewModel = hiltViewModel(),
 ) {
+    LifecycleResumeEffect(viewModel) {
+        viewModel.catchUp()
+        onPauseOrDispose { }
+    }
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val onboardingCompleted = uiState.settings.onboardingCompleted
