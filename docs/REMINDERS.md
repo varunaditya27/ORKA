@@ -52,6 +52,7 @@ Reminders are counted back from the deadline.
 Two more follow every time: the **last sensible start**, which is one and a half times the estimated work, and **one hour
 before**. Of two reminders less than half an hour apart only the earlier is kept, and those whose moment has passed are left
 out. A task due within the hour or so rings halfway and ten minutes before.
+No two alarms of one task come within three minutes of each other.
 
 Between 11:00 PM and 7:00 AM a task stays quiet. A reminder that falls there moves to 7:30 AM, or to 10:30 PM the evening
 before if the morning would be too late. If neither fits, it rings when planned.

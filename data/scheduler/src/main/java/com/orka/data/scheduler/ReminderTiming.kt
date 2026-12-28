@@ -13,6 +13,18 @@ private val QUIET_END: LocalTime = LocalTime.of(7, 0)
 private val MORNING_SLOT: LocalTime = LocalTime.of(7, 30)
 private val EVENING_SLOT: LocalTime = LocalTime.of(22, 30)
 
+/** Two alarms closer together than this are one alarm that rings twice. */
+internal val MIN_GAP: Duration = Duration.ofMinutes(3)
+
+internal fun Instant.isCloseTo(other: Instant): Boolean = Duration.between(this, other).abs() < MIN_GAP
+
+/**
+ * Leaves out whatever comes right after another. Moving reminders out of the night brings them
+ * together, seconds apart as often as at exactly the same time. Expects the list in order.
+ */
+internal fun <T> List<T>.apart(time: (T) -> Instant): List<T> =
+    fold(emptyList()) { kept, next -> if (kept.isNotEmpty() && time(kept.last()).isCloseTo(time(next))) kept else kept + next }
+
 internal fun Instant.isInQuietHours(): Boolean {
     val time = atZone(IST_ZONE_ID).toLocalTime()
     return time >= QUIET_START || time < QUIET_END

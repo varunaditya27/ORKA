@@ -60,7 +60,7 @@ class SchedulerInvariantsTest {
             assertWithMessage("$what: not after the deadline").that(times.last()).isAtMost(deadline)
             assertWithMessage("$what: a bounded number").that(times.size).isAtMost(12)
             assertWithMessage("$what: distinct alarms").that(reminders.map { it.alarmManagerId }).containsNoDuplicates()
-            if (type == PrimitiveType.TASK) assertWithMessage("$what: distinct times").that(times).containsNoDuplicates()
+            times.zipWithNext { a, b -> assertWithMessage("$what: apart").that(Duration.between(a, b)).isAtLeast(Duration.ofMinutes(3)) }
             reminders.forEach {
                 assertWithMessage("$what: stated lead time").that(it.minutesBeforeAnchor)
                     .isEqualTo(Duration.between(it.scheduledTime, deadline).toMinutes())

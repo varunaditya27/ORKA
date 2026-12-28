@@ -98,13 +98,13 @@ computer, and run `./scripts/push_model.sh`. It copies the file if needed and ma
 ## Tests
 
 ```bash
-./gradlew testDebugUnitTest               # 211 tests, no phone needed
+./gradlew testDebugUnitTest               # 212 tests, no phone needed
 ./gradlew :app:lintDebug                  # Android lint
 ./gradlew :app:connectedDebugAndroidTest  # needs a phone or an emulator
 ./gradlew :benchmark:assemble             # builds the speed measurements
 ```
 
-The tests that run the real screens use Robolectric. It downloads an Android image the first time.
+The tests that run the real screens use Robolectric. Gradle downloads its Android image (200 MB) the first time.
 
 ## Releases
 
