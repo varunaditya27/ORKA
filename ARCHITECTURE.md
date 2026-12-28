@@ -302,11 +302,17 @@ This powers setup guidance for aggressive process management environments.
 
 ORKA is dark only. The rules live in `core:designsystem`:
 
-- **Blue means time is pressing.** `OrkaUltra` fills areas, not just accents. Times fade from ice to
-  mist as deadlines get further away, and `OrkaFlare`, the only warm colour, means late or failed.
-- **The waterline** (`Waterline`) rises with the share of time already spent on a task. It moves only
-  while something is happening: an alarm ringing, or ORKA reading a task.
-- **One family, Satoshi.** Hierarchy is size and weight, and the largest sizes are kept for time.
+- **Black, silver, electric blue**, as in the logo. Black is the ground of every screen. `Silver` is
+  for numbers and main actions. The blue wave (`ElectricWave`) belongs to the New task button.
+- **Light is time.** `Modifier.litField` fills from the left as time runs out and reaches the right
+  edge at the deadline. `TimeLight.fill` puts every task on the same logarithmic scale, so the edges
+  down the list show the shape of the days ahead. `TimeLight.at` picks the colour: steel for far off,
+  blue this week, cyan today, red once late. It is the same on a row, its detail screen, its alarm
+  and the suggested times. `TimeLightTest` holds it to readable contrast.
+- **Light means nothing else.** Screens that aren't about a deadline are plain black.
+- **Still unless something is happening.** Light moves only while an alarm rings or ORKA reads a task.
+- **One family, Bricolage Grotesque**, in a text and a display cut (SIL Open Font License, see
+  `branding/`). The largest sizes are kept for time.
 - **Direction carries meaning.** Tabs slide sideways; a task comes up from below and goes back down.
 - **Plain words, said once.** No implementation terms on screen, and no label for what is obvious.
 - Animations follow the system's "remove animations" setting.

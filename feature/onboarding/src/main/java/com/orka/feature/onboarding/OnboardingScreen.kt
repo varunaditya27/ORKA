@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
@@ -39,15 +41,15 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.designsystem.OrkaActionButton
-import com.orka.core.designsystem.OrkaGlacier
-import com.orka.core.designsystem.OrkaIce
+import com.orka.core.designsystem.OrkaCyan
+import com.orka.core.designsystem.OrkaElectric
+import com.orka.core.designsystem.OrkaFoam
 import com.orka.core.designsystem.OrkaMist
-import com.orka.core.designsystem.OrkaShelf
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
-import com.orka.core.designsystem.OrkaUltra
 import com.orka.core.designsystem.OrkaWordmark
-import com.orka.core.designsystem.Waterline
+import com.orka.core.designsystem.glass
+import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.AlarmCapabilities
 import com.orka.core.model.DiagnosticsRepository
@@ -139,10 +141,8 @@ fun OnboardingRoute(
     val ready = setupSteps.count { it.done }
     val allReady = ready == setupSteps.size
 
-    OrkaSurface {
-        Box(modifier.fillMaxSize()) {
-            // Rises with every permission granted.
-            Waterline(level = 0.16f + 0.22f * ready / setupSteps.size, calm = !allReady)
+    OrkaSurface(modifier) {
+        Box {
             Column(
                 Modifier
                     .fillMaxSize()
@@ -156,7 +156,7 @@ fun OnboardingRoute(
                     verticalArrangement = Arrangement.spacedBy(OrkaSpacing.sm),
                 ) {
                     OrkaWordmark(Modifier.width(196.dp).padding(vertical = OrkaSpacing.sm))
-                    Text("Execution, not intention.", style = MaterialTheme.typography.displaySmall)
+                    Text("Execution, not intention.", style = silver(MaterialTheme.typography.displaySmall))
                     Text(
                         if (allReady) "You're all set." else "Alarms need these to reach you.",
                         Modifier.padding(bottom = OrkaSpacing.md),
@@ -170,7 +170,6 @@ fun OnboardingRoute(
                 OrkaActionButton(
                     text = if (allReady) "Continue" else "Skip for now",
                     emphasis = if (allReady) ActionEmphasis.PRIMARY else ActionEmphasis.SECONDARY,
-                    onWater = true,
                 ) {
                     viewModel.completeOnboarding(onSaved = onFinish)
                 }
@@ -194,13 +193,19 @@ private fun StepRow(step: SetupStep, action: String = "Allow") {
     ) {
         Box(
             Modifier
-                .size(28.dp)
-                .background(if (step.done) OrkaUltra else OrkaShelf, RoundedCornerShape(9.dp)),
+                .size(36.dp)
+                .then(
+                    if (step.done) {
+                        Modifier.background(Brush.verticalGradient(listOf(OrkaCyan, OrkaElectric)), CircleShape)
+                    } else {
+                        Modifier.glass(CircleShape)
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            if (step.done) Icon(Icons.Outlined.Check, contentDescription = "On", tint = OrkaIce, modifier = Modifier.size(17.dp))
+            if (step.done) Icon(Icons.Outlined.Check, contentDescription = "On", tint = OrkaFoam, modifier = Modifier.size(20.dp))
         }
-        Text(step.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        if (!step.done) Text(action, style = MaterialTheme.typography.titleSmall, color = OrkaGlacier)
+        Text(step.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        if (!step.done) Text(action, style = MaterialTheme.typography.titleMedium, color = OrkaCyan)
     }
 }

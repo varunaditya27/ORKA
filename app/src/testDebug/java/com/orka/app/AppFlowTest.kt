@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -126,8 +127,14 @@ class AppFlowTest {
         }
     }
 
-    private fun captureTask(text: String) {
+    private fun openCapture() {
+        waitUntil("the New task button") { compose.onAllNodesWithContentDescription("New task").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("New task").performClick()
         waitFor("Next")
+    }
+
+    private fun captureTask(text: String) {
+        openCapture()
         compose.onNode(hasSetTextAction()).performTextInput(text)
         compose.onNodeWithText("Next").performClick()
         waitFor("Save task")
@@ -136,22 +143,40 @@ class AppFlowTest {
     }
 
     @Test
-    fun backFromTheNewTaskReturnsToCapture() {
+    fun backFromTheNewTaskShowsItInTheList() {
         openMain()
         captureTask("Submit form by tomorrow 5pm")
         scenario!!.onActivity { (it as MainActivity).onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
-        waitFor("Next")
-        assertThat(exists("Suggest a time")).isFalse()
+        waitUntil("the list") { !exists("Suggest a time") && !exists("Next") }
+        waitFor("Submit form", substring = true)
     }
 
     @Test
     fun tappingATabFromATaskOpensThatTab() {
         openMain()
         captureTask("Submit form by tomorrow 5pm")
-        compose.onNodeWithText("Capture").performClick()
+        compose.onNodeWithText("Settings").performClick()
         compose.waitForIdle()
+        waitFor("Smart timing")
+    }
+
+    @Test
+    fun backFromTheSummaryKeepsWhatWasTyped() {
+        openMain()
+        openCapture()
+        compose.onNode(hasSetTextAction()).performTextInput("Submit form by tomorrow 5pm")
+        compose.onNodeWithText("Next").performClick()
+        waitFor("Save task")
+        scenario!!.onActivity { (it as MainActivity).onBackPressedDispatcher.onBackPressed() }
+        waitFor("Submit form by tomorrow 5pm")
         waitFor("Next")
+    }
+
+    @Test
+    fun anEmptyListSaysWhatToDo() {
+        openMain()
+        waitFor("All\nclear")
     }
 
     @Test
@@ -193,25 +218,27 @@ class AppFlowTest {
         compose.waitForIdle()
         val bounds = compose.onAllNodesWithText("Pay fees").onFirst().fetchSemanticsNode().boundsInWindow
         var brightest = 0f
+        var darkest = 1f
         scenario!!.onActivity { activity ->
             val root = (activity as AlarmActivity).window.decorView
             val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
             root.draw(Canvas(bitmap))
             for (x in bounds.left.toInt() until bounds.right.toInt()) for (y in bounds.top.toInt() until bounds.bottom.toInt()) {
-                brightest = maxOf(brightest, Color.luminance(bitmap.getPixel(x, y)))
+                val luminance = Color.luminance(bitmap.getPixel(x, y))
+                brightest = maxOf(brightest, luminance)
+                darkest = minOf(darkest, luminance)
             }
             System.getProperty("orka.shots")?.let { dir ->
                 java.io.File(dir, "alarm.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             }
         }
-        // Dark alarm background: the glyphs must be light.
-        assertThat(brightest).isGreaterThan(0.6f)
+        assertThat((brightest + 0.05f) / (darkest + 0.05f)).isAtLeast(7f)
     }
 
     @Test
     fun grantingAPermissionShowsUpAfterRefresh() {
         openMain()
-        waitFor("Next")
+        waitFor("Settings")
         compose.onNodeWithText("Settings").performClick()
         waitFor("Alarm check")
         compose.onNodeWithText("Alarm check").performClick()
@@ -231,7 +258,7 @@ class AppFlowTest {
     @Test
     fun anUnclearTaskCanBeResolvedOrAbandoned() {
         openMain()
-        waitFor("Next")
+        openCapture()
         compose.onNode(hasSetTextAction()).performTextInput("pay the hostel bill")
         compose.onNodeWithText("Next").performClick()
         waitFor("By when?", substring = true)

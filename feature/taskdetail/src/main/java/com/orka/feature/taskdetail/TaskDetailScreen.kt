@@ -7,15 +7,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -28,33 +26,35 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
 import com.orka.core.common.displayName
+import com.orka.core.designsystem.BarSpace
 import com.orka.core.designsystem.FactRow
-import com.orka.core.designsystem.OnWater
+import com.orka.core.designsystem.LitHeader
+import com.orka.core.designsystem.OrkaAbyss
 import com.orka.core.designsystem.OrkaActionButton
 import com.orka.core.designsystem.OrkaButtonPair
-import com.orka.core.designsystem.OrkaGlacier
+import com.orka.core.designsystem.OrkaCyan
 import com.orka.core.designsystem.OrkaMist
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
 import com.orka.core.designsystem.ReminderPoint
-import com.orka.core.designsystem.SwellShape
 import com.orka.core.designsystem.TaskFacts
-import com.orka.core.designsystem.Waterline
+import com.orka.core.designsystem.TimeLight
 import com.orka.core.designsystem.launchOrkaDateTimePicker
 import com.orka.core.designsystem.rememberNow
-import com.orka.core.designsystem.timeSpentFraction
+import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.BehaviorProfile
 import com.orka.core.model.BehaviorProfileRepository
@@ -220,7 +220,11 @@ fun TaskDetailRoute(
 
     OrkaSurface {
         val task = state.task
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .background(OrkaAbyss),
+        ) {
             item(key = "hero") { TaskHero(task, now, onBack) }
             if (task == null) return@LazyColumn
 
@@ -247,6 +251,8 @@ fun TaskDetailRoute(
                         isFirst = index == 0,
                         isLast = index == state.reminders.lastIndex,
                         modifier = Modifier.animateItem().padding(horizontal = OrkaSpacing.md),
+                        // The same scale as the tasks: brighter the closer to the deadline.
+                        color = TimeLight.at(Duration.between(reminder.scheduledTime, task.deadline).abs()).edge,
                     )
                 }
             }
@@ -261,65 +267,55 @@ fun TaskDetailRoute(
                     )
                 }
             }
-            item(key = "end") { Spacer(Modifier.height(OrkaSpacing.xl)) }
+            item(key = "end") { BarSpace() }
         }
     }
 }
 
 private val Task.isOpen get() = status != TaskStatus.COMPLETED && status != TaskStatus.DISMISSED
 
-/** The countdown, on water that stands as high as the time already spent. Finishing drains it. */
+/** The countdown, on the same light as the task had in the list. */
 @Composable
 private fun TaskHero(task: Task?, now: Instant, onBack: () -> Unit) {
-    Box(Modifier.fillMaxWidth().clip(SwellShape)) {
-        if (task != null) {
-            Waterline(
-                level = if (task.isOpen) 0.16f + 0.74f * timeSpentFraction(task.createdAt, task.deadline, now) else 0f,
-                modifier = Modifier.matchParentSize(),
-            )
+    val left = task?.let { Duration.between(now, it.deadline) }
+    val open = task?.isOpen == true && left != null
+    LitHeader(
+        // Finishing or cancelling a task puts its light out.
+        if (open) TimeLight.fill(left!!) else 0f,
+        TimeLight.at(left ?: Duration.ZERO),
+    ) {
+        IconButton(onClick = onBack, modifier = Modifier.padding(start = OrkaSpacing.sm, top = OrkaSpacing.sm)) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
         }
-        OnWater {
-            Column(
-                Modifier
-                    .statusBarsPadding()
-                    .fillMaxWidth()
-                    .padding(bottom = OrkaSpacing.xl),
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.padding(start = OrkaSpacing.sm, top = OrkaSpacing.sm)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                }
-                if (task == null) {
-                    Text("Loading task...", Modifier.padding(horizontal = OrkaSpacing.edge), style = MaterialTheme.typography.bodyLarge)
-                    return@Column
-                }
-                Column(Modifier.padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.sm)) {
-                    Text(task.title, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.semantics { heading() })
-                    Spacer(Modifier.height(OrkaSpacing.lg))
-                    AnimatedContent(
-                        targetState = task.status.takeIf { !task.isOpen },
-                        transitionSpec = { (fadeIn(tween(260, 120)) + slideInVertically { it / 3 }) togetherWith fadeOut(tween(120)) },
-                        label = "outcome",
-                    ) { closed ->
-                        Column {
-                            val left = Duration.between(now, task.deadline)
-                            Text(
-                                when (closed) {
-                                    TaskStatus.COMPLETED -> "Done"
-                                    TaskStatus.DISMISSED -> "Cancelled"
-                                    else -> TimeFormatter.humanizeDuration(left.abs()) + if (left.isNegative) " late" else ""
-                                },
-                                style = MaterialTheme.typography.displayMedium,
-                            )
-                            Text(
-                                when {
-                                    closed != null -> TimeFormatter.formatInstant(task.completedAt ?: task.updatedAt)
-                                    task.primitiveType == PrimitiveType.EVENT -> "Starts ${TimeFormatter.formatInstant(task.deadline)}"
-                                    else -> "Due ${TimeFormatter.formatInstant(task.deadline)}"
-                                },
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        }
-                    }
+        if (task == null || left == null) {
+            Text("Loading task...", Modifier.padding(horizontal = OrkaSpacing.edge), style = MaterialTheme.typography.bodyLarge)
+            return@LitHeader
+        }
+        Column(Modifier.padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.sm)) {
+            Text(task.title, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.semantics { heading() })
+            Spacer(Modifier.height(OrkaSpacing.md))
+            AnimatedContent(
+                targetState = task.status.takeIf { !task.isOpen },
+                transitionSpec = { (fadeIn(tween(260, 120)) + slideInVertically { it / 3 }) togetherWith fadeOut(tween(120)) },
+                label = "outcome",
+            ) { closed ->
+                Column {
+                    Text(
+                        when (closed) {
+                            TaskStatus.COMPLETED -> "Done"
+                            TaskStatus.DISMISSED -> "Cancelled"
+                            else -> TimeFormatter.humanizeDuration(left.abs()) + if (left.isNegative) " late" else ""
+                        },
+                        style = silver(MaterialTheme.typography.displayMedium.copy(fontSize = 60.sp, lineHeight = 62.sp)),
+                    )
+                    Text(
+                        when {
+                            closed != null -> TimeFormatter.formatInstant(task.completedAt ?: task.updatedAt)
+                            task.primitiveType == PrimitiveType.EVENT -> "Starts ${TimeFormatter.formatInstant(task.deadline)}"
+                            else -> "Due ${TimeFormatter.formatInstant(task.deadline)}"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                 }
             }
         }
@@ -347,7 +343,7 @@ private fun TaskActions(task: Task, state: TaskDetailUiState, viewModel: TaskDet
         )
         OrkaActionButton("Cancel task", ActionEmphasis.TERTIARY, enabled = !state.isProcessingAction, onClick = viewModel::dismissTask)
         AnimatedVisibility(state.rescheduleMessage != null) {
-            Text(state.rescheduleMessage.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = OrkaGlacier)
+            Text(state.rescheduleMessage.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = OrkaCyan)
         }
     }
 }

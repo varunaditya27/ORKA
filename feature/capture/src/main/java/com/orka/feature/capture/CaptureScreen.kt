@@ -1,5 +1,6 @@
 package com.orka.feature.capture
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -11,15 +12,17 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,10 +34,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -67,25 +72,26 @@ import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
 import com.orka.core.common.UrgencyCalculator
 import com.orka.core.common.displayName
-import com.orka.core.designsystem.OnWater
+import com.orka.core.designsystem.LitHeader
+import com.orka.core.designsystem.OnLight
 import com.orka.core.designsystem.OrkaAbyss
 import com.orka.core.designsystem.OrkaActionButton
-import com.orka.core.designsystem.OrkaFlare
-import com.orka.core.designsystem.OrkaGlacier
-import com.orka.core.designsystem.OrkaGlint
-import com.orka.core.designsystem.OrkaIce
+import com.orka.core.designsystem.OrkaCyan
+import com.orka.core.designsystem.OrkaEmber
+import com.orka.core.designsystem.OrkaFoam
+import com.orka.core.designsystem.OrkaGraphite
+import com.orka.core.designsystem.OrkaInk
 import com.orka.core.designsystem.OrkaMist
-import com.orka.core.designsystem.OrkaRidge
-import com.orka.core.designsystem.OrkaShelf
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
-import com.orka.core.designsystem.OrkaUltra
-import com.orka.core.designsystem.OrkaUltraDeep
 import com.orka.core.designsystem.ReminderPoint
-import com.orka.core.designsystem.SwellShape
 import com.orka.core.designsystem.TaskFacts
-import com.orka.core.designsystem.Waterline
+import com.orka.core.designsystem.TimeLight
+import com.orka.core.designsystem.glass
 import com.orka.core.designsystem.launchOrkaDateTimePicker
+import com.orka.core.designsystem.litField
+import com.orka.core.designsystem.rememberPulse
+import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.BehaviorProfileRepository
 import com.orka.core.model.ClarificationReason
@@ -514,23 +520,29 @@ private fun clarificationQuestion(reason: ClarificationReason, draft: TaskDraft)
     ClarificationReason.DATE_IN_PAST -> "That time has passed. When instead?"
 }
 
+/** Each answer is lit as far as it would light the task. */
 @Composable
 private fun ClarificationChoiceCard(
     title: String,
+    at: Instant,
     subtitle: String? = null,
     onClick: () -> Unit,
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(OrkaRidge)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = OrkaSpacing.md, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = OrkaMist) }
+    val left = remember(at) { Duration.between(Instant.now(), at) }
+    OnLight {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(OrkaAbyss)
+                .litField(TimeLight.fill(left), TimeLight.at(left))
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 20.dp, vertical = OrkaSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        }
     }
 }
 
@@ -549,13 +561,22 @@ private fun ClarificationSheet(
 
     // Always dismissable, back to editing the text: swiping hides the sheet whatever the callback
     // does, so ignoring it left an invisible sheet that swallowed every touch.
-    ModalBottomSheet(onDismissRequest = onCancel, containerColor = OrkaShelf, contentColor = OrkaIce) {
+    ModalBottomSheet(
+        onDismissRequest = onCancel,
+        containerColor = Color.Transparent,
+        contentColor = OrkaFoam,
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF262B3A), OrkaGraphite, OrkaAbyss)))
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = OrkaSpacing.edge)
-                .padding(bottom = OrkaSpacing.lg),
+                .padding(top = 28.dp, bottom = OrkaSpacing.md),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -569,6 +590,7 @@ private fun ClarificationSheet(
                 -> {
                     smartSuggestion?.let { suggested ->
                         ClarificationChoiceCard(
+                            at = suggested,
                             title = suggested.atZone(IST_ZONE).format(PREVIEW_TIME_FORMATTER),
                             subtitle = "Suggested",
                         ) {
@@ -580,6 +602,7 @@ private fun ClarificationSheet(
                     val thisEvening = nowIst.with(LocalTime.of(18, 0))
                     if (thisEvening.isAfter(nowIst.plusMinutes(10))) {
                         ClarificationChoiceCard(
+                            at = thisEvening.toInstant(),
                             title = "Today at 6:00 PM",
                         ) {
                             onApply(thisEvening.toInstant())
@@ -587,6 +610,7 @@ private fun ClarificationSheet(
                     }
 
                     ClarificationChoiceCard(
+                        at = nowIst.plusDays(1).with(LocalTime.of(9, 0)).toInstant(),
                         title = "Tomorrow at 9:00 AM",
                     ) {
                         onApply(nowIst.plusDays(1).with(LocalTime.of(9, 0)).toInstant())
@@ -598,6 +622,7 @@ private fun ClarificationSheet(
                         .let { if (it.isAfter(nowIst)) it else it.plusWeeks(1) }
 
                     ClarificationChoiceCard(
+                        at = weekEnd.toInstant(),
                         title = "End of this week",
                         subtitle = weekEnd.format(PREVIEW_TIME_FORMATTER),
                     ) {
@@ -607,8 +632,7 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
-                        onWater = true,
-                    ) {
+                            ) {
                         launchOrkaDateTimePicker(
                             context = context,
                             initial = fallbackReference,
@@ -620,6 +644,7 @@ private fun ClarificationSheet(
                 ClarificationReason.MORNING_PASSED -> {
                     val afternoon = toFutureOrTomorrow(nowIst.with(LocalTime.of(14, 0)), nowIst)
                     ClarificationChoiceCard(
+                        at = afternoon.toInstant(),
                         title = if (afternoon.toLocalDate() == nowIst.toLocalDate()) "This afternoon" else "Tomorrow afternoon",
                         subtitle = afternoon.format(PREVIEW_TIME_FORMATTER),
                     ) {
@@ -627,6 +652,7 @@ private fun ClarificationSheet(
                     }
 
                     ClarificationChoiceCard(
+                        at = nowIst.plusDays(1).with(LocalTime.of(9, 0)).toInstant(),
                         title = "Tomorrow morning",
                         subtitle = nowIst.plusDays(1).with(LocalTime.of(9, 0)).format(PREVIEW_TIME_FORMATTER),
                     ) {
@@ -636,8 +662,7 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
-                        onWater = true,
-                    ) {
+                            ) {
                         launchOrkaDateTimePicker(
                             context = context,
                             initial = fallbackReference,
@@ -657,6 +682,7 @@ private fun ClarificationSheet(
                     val secondCandidate = firstCandidate.plusWeeks(1)
 
                     ClarificationChoiceCard(
+                        at = firstCandidate.toInstant(),
                         title = firstCandidate.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH)),
                         subtitle = firstCandidate.format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)),
                     ) {
@@ -664,6 +690,7 @@ private fun ClarificationSheet(
                     }
 
                     ClarificationChoiceCard(
+                        at = secondCandidate.toInstant(),
                         title = secondCandidate.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH)),
                         subtitle = secondCandidate.format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)),
                     ) {
@@ -673,8 +700,7 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
-                        onWater = true,
-                    ) {
+                            ) {
                         launchOrkaDateTimePicker(
                             context = context,
                             initial = firstCandidate,
@@ -700,6 +726,7 @@ private fun ClarificationSheet(
                     if (pmCandidate.isBefore(nowIst.minusMinutes(1))) pmCandidate = pmCandidate.plusDays(1)
 
                     ClarificationChoiceCard(
+                        at = amCandidate.toInstant(),
                         title = "AM (${String.format(Locale.ENGLISH, "%02d:%02d", hour12, minute)})",
                         subtitle = amCandidate.format(PREVIEW_TIME_FORMATTER),
                     ) {
@@ -707,6 +734,7 @@ private fun ClarificationSheet(
                     }
 
                     ClarificationChoiceCard(
+                        at = pmCandidate.toInstant(),
                         title = "PM (${String.format(Locale.ENGLISH, "%02d:%02d", hour12, minute)})",
                         subtitle = pmCandidate.format(PREVIEW_TIME_FORMATTER),
                     ) {
@@ -716,8 +744,7 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a time",
                         emphasis = ActionEmphasis.SECONDARY,
-                        onWater = true,
-                    ) {
+                            ) {
                         launchOrkaDateTimePicker(
                             context = context,
                             initial = pmCandidate,
@@ -730,6 +757,7 @@ private fun ClarificationSheet(
                     // The same time of day on the next day it is still ahead, however old the date was.
                     val tomorrow = toFutureOrTomorrow(nowIst.with(fallbackReference.toLocalTime()), nowIst)
                     ClarificationChoiceCard(
+                        at = tomorrow.toInstant(),
                         title = if (tomorrow.toLocalDate() == nowIst.toLocalDate()) "Today (same time)" else "Tomorrow (same time)",
                         subtitle = tomorrow.format(PREVIEW_TIME_FORMATTER),
                     ) {
@@ -739,8 +767,7 @@ private fun ClarificationSheet(
                     OrkaActionButton(
                         text = "Pick a different date",
                         emphasis = ActionEmphasis.SECONDARY,
-                        onWater = true,
-                    ) {
+                            ) {
                         launchOrkaDateTimePicker(
                             context = context,
                             initial = tomorrow,
@@ -762,6 +789,7 @@ private fun ClarificationSheet(
 @Composable
 fun CaptureRoute(
     modifier: Modifier = Modifier,
+    onClose: () -> Unit,
     onTaskCreated: (String) -> Unit,
     viewModel: CaptureViewModel = hiltViewModel(),
 ) {
@@ -790,17 +818,10 @@ fun CaptureRoute(
         )
     }
 
+    // Back from the summary returns to the text, not out of the screen with the text lost.
+    BackHandler(enabled = confirming && !state.isConfirming, onBack = viewModel::dismissDraft)
+
     OrkaSurface(modifier) {
-        Box {
-            // Barely there while writing; comes up and moves while ORKA reads the sentence.
-            Waterline(
-                level = when {
-                    state.isAnalyzing -> 0.5f
-                    confirming -> 0f
-                    else -> 0.13f
-                },
-                flowing = state.isAnalyzing,
-            )
             AnimatedContent(
                 targetState = confirming,
                 transitionSpec = {
@@ -809,32 +830,39 @@ fun CaptureRoute(
                 },
                 label = "capture step",
             ) { showConfirmation ->
-                if (showConfirmation) Confirmation(state, drafts, viewModel) else Composer(state, viewModel)
+                if (showConfirmation) Confirmation(state, drafts, viewModel) else Composer(state, viewModel, onClose)
             }
-        }
     }
 }
 
 private val EXAMPLES = listOf(
-    "Submit the DBMS assignment by Friday 5pm",
+    "Submit the DBMS lab by Friday 5pm",
     "Study for the OS exam on Monday at 10am",
     "Call the bank tomorrow morning",
 )
 
 @Composable
-private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel) {
+private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel, onClose: () -> Unit) {
+    val reading = rememberPulse(0.12f, 0.9f, 2_400)
     Column(
         Modifier
             .fillMaxSize()
+            // Looking for the deadline: the light has no place to stand yet.
+            .then(if (state.isAnalyzing) Modifier.litField({ reading.value }, TimeLight.at(Duration.ofDays(2))) else Modifier)
             .statusBarsPadding()
+            .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = OrkaSpacing.edge),
     ) {
+        Spacer(Modifier.height(OrkaSpacing.sm))
+        IconButton(onClick = onClose, modifier = Modifier.offset(x = (-12).dp)) {
+            Icon(Icons.Outlined.Close, contentDescription = "Close", modifier = Modifier.size(28.dp))
+        }
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(top = OrkaSpacing.lg),
+                .padding(top = OrkaSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(OrkaSpacing.md),
         ) {
             BasicTextField(
@@ -844,8 +872,8 @@ private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel) {
                     .fillMaxWidth()
                     .heightIn(min = 120.dp)
                     .semantics { contentDescription = "What needs to be done?" },
-                textStyle = MaterialTheme.typography.displaySmall.copy(color = OrkaIce),
-                cursorBrush = SolidColor(OrkaGlint),
+                textStyle = MaterialTheme.typography.displaySmall.copy(color = OrkaFoam),
+                cursorBrush = SolidColor(OrkaCyan),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 decorationBox = { field ->
                     if (state.input.isEmpty()) {
@@ -858,8 +886,8 @@ private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel) {
             if (state.input.length > MAX_INPUT_LENGTH - 100) {
                 Text("${MAX_INPUT_LENGTH - state.input.length} characters left", style = MaterialTheme.typography.bodyMedium, color = OrkaMist)
             }
-            state.errorMessage?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = OrkaFlare) }
-            state.infoMessage?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = OrkaGlacier) }
+            state.errorMessage?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = OrkaEmber) }
+            state.infoMessage?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = OrkaCyan) }
 
             AnimatedVisibility(state.input.isEmpty(), enter = fadeIn(), exit = fadeOut(tween(90))) {
                 Column {
@@ -872,7 +900,6 @@ private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel) {
                                 .clickable(role = Role.Button) { viewModel.updateInput(example) }
                                 .padding(vertical = 13.dp),
                             style = MaterialTheme.typography.titleMedium,
-                            color = OrkaGlacier,
                         )
                     }
                 }
@@ -886,7 +913,6 @@ private fun Composer(state: CaptureUiState, viewModel: CaptureViewModel) {
                 emphasis = ActionEmphasis.PRIMARY,
                 modifier = Modifier.padding(vertical = OrkaSpacing.md),
                 enabled = state.input.isNotBlank(),
-                onWater = true,
                 onClick = viewModel::analyse,
             )
         }
@@ -906,7 +932,7 @@ private fun ThinkingNote(modifier: Modifier = Modifier) {
             elapsedSeconds++
         }
     }
-    OnWater {
+    OnLight {
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(OrkaSpacing.xs)) {
             Text("Reading...", style = MaterialTheme.typography.headlineSmall)
             if (elapsedSeconds >= 8) {
@@ -927,30 +953,29 @@ private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewMod
     val reminders = state.reminderPreviews.getOrNull(index).orEmpty()
     val haptics = LocalHapticFeedback.current
 
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(OrkaAbyss),
+    ) {
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(OrkaUltraDeep, OrkaUltra)), SwellShape)
-                    .statusBarsPadding()
-                    .padding(horizontal = OrkaSpacing.edge)
-                    .padding(top = OrkaSpacing.lg, bottom = OrkaSpacing.xl + OrkaSpacing.sm),
-            ) {
-                OnWater {
+            val at = if (draft.primitiveType == PrimitiveType.TASK) draft.deadline else draft.eventStartTime ?: draft.deadline
+            val now = remember(draft) { Instant.now() }
+            val left = Duration.between(now, at ?: now)
+            LitHeader(TimeLight.fill(left), TimeLight.at(left)) {
+                Column(Modifier.padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.lg)) {
                     if (drafts.size > 1) {
                         DraftSwitch(drafts, index, viewModel::selectDraft)
                         Spacer(Modifier.height(OrkaSpacing.lg))
                     }
                     Text(draft.title, style = MaterialTheme.typography.headlineLarge)
                     Spacer(Modifier.height(OrkaSpacing.md))
-                    val at = if (draft.primitiveType == PrimitiveType.TASK) draft.deadline else draft.eventStartTime ?: draft.deadline
                     at?.let {
-                        Text(TimeFormatter.formatDay(it), style = MaterialTheme.typography.displayMedium)
+                        Text(TimeFormatter.formatDay(it), style = silver(MaterialTheme.typography.displayMedium))
                         Text(
                             (if (draft.primitiveType == PrimitiveType.TASK) "due at " else "starts at ") + TimeFormatter.formatTime(it),
                             style = MaterialTheme.typography.headlineMedium,
@@ -959,7 +984,7 @@ private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewMod
                     if ("deadline" in draft.lowConfidenceFields) {
                         Spacer(Modifier.height(OrkaSpacing.md))
                         Row(horizontalArrangement = Arrangement.spacedBy(OrkaSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Visibility, contentDescription = null, tint = OrkaGlint, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(20.dp))
                             Text("Is this time right?", style = MaterialTheme.typography.titleSmall)
                         }
                     }
@@ -987,6 +1012,7 @@ private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewMod
                         isLast = position == reminders.lastIndex,
                         modifier = Modifier.padding(horizontal = OrkaSpacing.md),
                         enabled = kept,
+                        color = at?.let { TimeLight.at(Duration.between(reminder.scheduledTime, it).abs()).edge } ?: OrkaCyan,
                         onToggle = {
                             haptics.performHapticFeedback(if (kept) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
                             viewModel.toggleReminderSuppression(index, reminder)
@@ -997,9 +1023,9 @@ private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewMod
             Spacer(Modifier.height(OrkaSpacing.md))
         }
 
-        Column(Modifier.padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.sm, bottom = OrkaSpacing.sm)) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.sm, bottom = OrkaSpacing.sm)) {
             state.errorMessage?.let {
-                Text(it, Modifier.padding(bottom = OrkaSpacing.sm), style = MaterialTheme.typography.bodyLarge, color = OrkaFlare)
+                Text(it, Modifier.padding(bottom = OrkaSpacing.sm), style = MaterialTheme.typography.bodyLarge, color = OrkaEmber)
             }
             OrkaActionButton(
                 text = when {
@@ -1026,22 +1052,22 @@ private fun Confirmation(state: CaptureUiState, drafts: List<TaskDraft>, viewMod
 private fun DraftSwitch(drafts: List<TaskDraft>, selected: Int, onSelect: (Int) -> Unit) {
     Row(
         Modifier
-            .background(OrkaAbyss.copy(alpha = 0.38f), RoundedCornerShape(14.dp))
+            .glass(RoundedCornerShape(24.dp))
             .padding(4.dp)
             .selectableGroup(),
     ) {
         drafts.forEachIndexed { index, draft ->
             val isSelected = index == selected
-            val fill by animateColorAsState(if (isSelected) OrkaIce else Color.Transparent, label = "segment")
+            val fill by animateColorAsState(if (isSelected) OrkaFoam else Color.Transparent, label = "segment")
             Text(
                 draftTabLabel(draft, linkedMode = true),
                 Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(fill)
                     .selectable(isSelected, role = Role.Tab) { onSelect(index) }
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.titleSmall,
-                color = if (isSelected) OrkaUltraDeep else OrkaIce,
+                color = if (isSelected) OrkaInk else OrkaFoam,
             )
         }
     }

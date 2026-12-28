@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -34,13 +33,14 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
+import com.orka.core.designsystem.BarSpace
 import com.orka.core.designsystem.FactRow
 import com.orka.core.designsystem.OrkaActionButton
-import com.orka.core.designsystem.OrkaFlare
-import com.orka.core.designsystem.OrkaGlacier
-import com.orka.core.designsystem.OrkaScreenHeader
+import com.orka.core.designsystem.OrkaCyan
+import com.orka.core.designsystem.OrkaEmber
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
+import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.DiagnosticsRepository
 import com.orka.core.model.DiagnosticsSnapshot
@@ -86,28 +86,30 @@ fun DiagnosticsRoute(
     val allGood = checks.all { it.second }
 
     OrkaSurface {
-        Column(Modifier.statusBarsPadding()) {
-            IconButton(onClick = onBack, modifier = Modifier.padding(start = OrkaSpacing.sm, top = OrkaSpacing.sm)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.statusBarsPadding().padding(bottom = OrkaSpacing.md)) {
+                IconButton(onClick = onBack, modifier = Modifier.padding(start = OrkaSpacing.sm, top = OrkaSpacing.sm)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                }
+                Column(Modifier.padding(horizontal = OrkaSpacing.edge)) {
+                    Text("Alarm check", style = silver(MaterialTheme.typography.displayMedium))
+                    Text(if (allGood) "All good" else "Some alarms may not reach you", style = MaterialTheme.typography.titleLarge, color = if (allGood) OrkaCyan else OrkaEmber)
+                }
             }
             Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = OrkaSpacing.edge)
-                    .padding(top = OrkaSpacing.sm, bottom = OrkaSpacing.lg),
+                Modifier.padding(horizontal = OrkaSpacing.edge).padding(top = OrkaSpacing.md),
                 verticalArrangement = Arrangement.spacedBy(OrkaSpacing.md),
             ) {
-                OrkaScreenHeader("Alarm check", supporting = if (allGood) "All good" else "Some alarms may not reach you")
                 checks.forEach { (label, ok) -> CapabilityRow(label, ok) }
                 if (!allGood) OrkaActionButton("Fix", ActionEmphasis.PRIMARY, onClick = onFix)
 
-                Spacer(Modifier.height(OrkaSpacing.sm))
+                Spacer(Modifier.height(OrkaSpacing.xs))
                 FactRow("Next alarm", snapshot.nextReminder?.scheduledTime?.let(TimeFormatter::formatInstant) ?: "None")
                 FactRow(
                     "Last alarm",
                     snapshot.lastFiredReminder?.let { it.actualFireTime ?: it.scheduledTime }?.let(TimeFormatter::formatInstant) ?: "None",
                 )
+                BarSpace()
             }
         }
     }
@@ -117,15 +119,15 @@ fun DiagnosticsRoute(
 private fun CapabilityRow(label: String, isOk: Boolean) {
     Row(
         Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.spacedBy(OrkaSpacing.sm),
+        horizontalArrangement = Arrangement.spacedBy(OrkaSpacing.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             if (isOk) Icons.Outlined.Check else Icons.Outlined.ErrorOutline,
             contentDescription = if (isOk) "On" else "Off",
-            tint = if (isOk) OrkaGlacier else OrkaFlare,
-            modifier = Modifier.size(20.dp),
+            tint = if (isOk) OrkaCyan else OrkaEmber,
+            modifier = Modifier.size(26.dp),
         )
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
     }
 }

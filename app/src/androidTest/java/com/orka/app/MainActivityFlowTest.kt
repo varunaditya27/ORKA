@@ -6,6 +6,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
@@ -55,6 +56,7 @@ class MainActivityFlowTest {
     @Test
     fun topLevelNavigation_settingsAndDiagnosticsSurfacesRender() {
         ensureCaptureRouteReady()
+        composeRule.onNodeWithContentDescription("Close").performClick()
 
         composeRule.onNodeWithText("Settings", useUnmergedTree = true).performClick()
         composeRule.waitUntilTextExists("Smart timing")
@@ -77,6 +79,8 @@ class MainActivityFlowTest {
             composeRule.onNodeWithText("Skip for now", substring = true, useUnmergedTree = true).performClick()
         }
 
+        composeRule.waitUntilTextExists("Archive")
+        composeRule.onNodeWithContentDescription("New task").performClick()
         composeRule.waitUntilTextExists("Next")
     }
 

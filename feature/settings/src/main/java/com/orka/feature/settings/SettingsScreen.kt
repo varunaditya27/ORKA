@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -31,11 +32,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.orka.core.designsystem.BarSpace
+import com.orka.core.designsystem.OrkaFoam
 import com.orka.core.designsystem.OrkaMist
-import com.orka.core.designsystem.OrkaScreenContainer
-import com.orka.core.designsystem.OrkaScreenHeader
 import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaSurface
+import com.orka.core.designsystem.silver
 import com.orka.core.model.ModelAvailability
 import com.orka.core.model.ModelInstaller
 import com.orka.core.model.SettingsRepository
@@ -89,12 +91,17 @@ fun SettingsRoute(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     OrkaSurface {
-        OrkaScreenContainer(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            OrkaScreenHeader("Settings")
+        Column(
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .statusBarsPadding()
+                .padding(top = OrkaSpacing.lg),
+        ) {
+            Text("Settings", Modifier.padding(horizontal = OrkaSpacing.edge).padding(bottom = OrkaSpacing.md), style = silver(MaterialTheme.typography.displayMedium))
 
             SettingToggle(
                 "Smart timing",
-                "Reminders adapt to when you act on them",
+                "Adapts to when you respond",
                 state.settings.adaptiveSchedulingEnabled || state.settings.rlSchedulingEnabled,
                 viewModel::setSmartTiming,
             )
@@ -105,6 +112,7 @@ fun SettingsRoute(
                 // Tapping looks for the file again, right after it has been copied to the phone.
                 SettingLink("Offline AI", "Not installed. ORKA works without it.", viewModel::retryBundledModelProvisioning, Icons.Outlined.Refresh)
             }
+            BarSpace()
         }
     }
 }
@@ -120,17 +128,18 @@ private fun SettingToggle(
     Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 72.dp)
             // The whole row is the target, and is read out as one switch.
             .toggleable(checked, role = Role.Switch) {
                 haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
                 onCheckedChange(it)
             }
-            .padding(vertical = OrkaSpacing.sm),
+            .padding(horizontal = OrkaSpacing.edge, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(OrkaSpacing.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.titleMedium)
+            Text(label, style = MaterialTheme.typography.headlineSmall)
             Text(explanation, style = MaterialTheme.typography.bodyMedium, color = OrkaMist)
         }
         Switch(checked = checked, onCheckedChange = null)
@@ -150,16 +159,17 @@ private fun SettingLink(
 @Composable
 private fun SettingRow(label: String, explanation: String?, modifier: Modifier = Modifier, icon: ImageVector? = null) {
     Row(
-        modifier
+        Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .padding(vertical = OrkaSpacing.sm),
+            .heightIn(min = 72.dp)
+            .then(modifier)
+            .padding(horizontal = OrkaSpacing.edge, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.titleMedium)
+            Text(label, style = MaterialTheme.typography.headlineSmall)
             explanation?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = OrkaMist) }
         }
-        icon?.let { Icon(it, contentDescription = null, tint = OrkaMist) }
+        icon?.let { Icon(it, contentDescription = null, tint = OrkaFoam) }
     }
 }

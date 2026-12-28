@@ -16,9 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,9 +26,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -39,17 +40,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.orka.core.common.TimeFormatter
 import com.orka.core.common.UrgencyCalculator
-import com.orka.core.designsystem.OnWater
+import com.orka.core.designsystem.OnLight
 import com.orka.core.designsystem.OrkaAbyss
 import com.orka.core.designsystem.OrkaActionButton
 import com.orka.core.designsystem.OrkaButtonPair
-import com.orka.core.designsystem.OrkaFlare
 import com.orka.core.designsystem.OrkaSpacing
-import com.orka.core.designsystem.Waterline
+import com.orka.core.designsystem.TimeLight
 import com.orka.core.designsystem.launchOrkaDateTimePicker
+import com.orka.core.designsystem.litField
 import com.orka.core.designsystem.rememberNow
-import com.orka.core.designsystem.shortDuration
-import com.orka.core.designsystem.timeSpentFraction
+import com.orka.core.designsystem.rememberPulse
+import com.orka.core.designsystem.silver
 import com.orka.core.model.ActionEmphasis
 import com.orka.core.model.AlarmActionOption
 import com.orka.core.model.AlarmActionResolver
@@ -403,27 +404,36 @@ fun AlarmRoute(
     val now by rememberNow()
     val task = state.task
 
+    val left = task?.let { Duration.between(now, it.anchor) }
+    // Breathes slightly while it rings; how much of the screen is lit is how little time is left.
+    val pulse = rememberPulse(0f, 0.035f, 2_600)
+
     Box(
         Modifier
             .fillMaxSize()
-            .background(OrkaAbyss),
+            .background(OrkaAbyss)
+            .then(
+                if (left == null) {
+                    Modifier
+                } else {
+                    Modifier.litField({ TimeLight.fill(left).let { if (it < 1f) it - pulse.value else it } }, TimeLight.at(left))
+                },
+            )
+            // The buttons stand in the dark, clear of the edge of the light.
+            .background(Brush.verticalGradient(0.42f to Color.Transparent, 0.74f to OrkaAbyss.copy(alpha = 0.94f), 1f to OrkaAbyss)),
     ) {
-        // Full screen when time is up. Never below half, so the buttons always stand in the water.
-        val spent = task?.let { timeSpentFraction(it.createdAt, it.anchor, now) } ?: 0f
-        Waterline(level = 0.52f + 0.52f * spent, flowing = true)
-
-        OnWater {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    // The activity draws edge to edge; keep text and buttons clear of the system bars.
-                    .safeDrawingPadding()
-                    .padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.lg),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                if (task == null) Text("Loading...", style = MaterialTheme.typography.bodyLarge) else AlarmMessage(task, now)
-                AlarmActions(state, viewModel, onHandled)
+        Column(
+            Modifier
+                .fillMaxSize()
+                // The activity draws edge to edge; keep text and buttons clear of the system bars.
+                .safeDrawingPadding()
+                .padding(horizontal = OrkaSpacing.edge, vertical = OrkaSpacing.lg),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            OnLight {
+                if (task == null || left == null) Text("Loading...", style = MaterialTheme.typography.bodyLarge) else AlarmMessage(task, left)
             }
+            OnLight { AlarmActions(state, viewModel, onHandled) }
         }
     }
 }
@@ -432,37 +442,39 @@ private val Task.anchor: Instant
     get() = if (primitiveType == PrimitiveType.EVENT) eventStartTime ?: deadline else deadline
 
 @Composable
-private fun AlarmMessage(task: Task, now: Instant) {
-    val left = Duration.between(now, task.anchor)
+private fun AlarmMessage(task: Task, left: Duration) {
+    val (number, unit) = countAndUnit(left)
     Column {
         Text(
-            shortDuration(left),
-            style = MaterialTheme.typography.displayLarge.copy(fontSize = 104.sp, lineHeight = 108.sp),
+            number,
+            // Digits leave a deep empty margin in their line; at this size it would push the unit away.
+            Modifier.layout { measurable, constraints ->
+                val line = measurable.measure(constraints)
+                val margin = (line.height * 0.15f).toInt()
+                layout(line.width, line.height - margin * 2) { line.place(0, -margin) }
+            },
+            style = silver(MaterialTheme.typography.displayLarge.copy(fontSize = 180.sp, lineHeight = 116.sp, letterSpacing = (-0.03).em)),
         )
-        if (left.isNegative) {
-            Text(
-                "late",
-                Modifier
-                    .background(OrkaFlare, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                style = MaterialTheme.typography.headlineMedium,
-                color = OrkaAbyss,
-            )
-        } else {
-            val isEvent = task.primitiveType == PrimitiveType.EVENT
-            Text(
-                if (isEvent) "Starts at ${TimeFormatter.formatTime(task.anchor)}" else "Due ${TimeFormatter.formatInstant(task.anchor)}",
-                style = MaterialTheme.typography.titleMedium,
-            )
-        }
-        Spacer(Modifier.height(OrkaSpacing.lg))
+        Text(unit, style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(OrkaSpacing.md))
         Text(
             task.title,
             style = MaterialTheme.typography.displaySmall,
-            maxLines = 4,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+/** "45" and "minutes left": the number fills the screen, so its unit is spelled out beside it. */
+internal fun countAndUnit(left: Duration): Pair<String, String> {
+    val minutes = left.abs().toMinutes()
+    val (count, unit) = when {
+        minutes >= 48 * 60 -> minutes / (24 * 60) to "day"
+        minutes >= 60 -> minutes / 60 to "hour"
+        else -> minutes to "minute"
+    }
+    return "$count" to unit + (if (count == 1L) "" else "s") + if (left.isNegative) " late" else " left"
 }
 
 private enum class ActionPanel { CHOICES, FINDING_TIME, PROPOSAL, SPLITTING }
@@ -481,7 +493,7 @@ private fun AlarmActions(state: AlarmUiState, viewModel: AlarmViewModel, onHandl
         contentAlignment = Alignment.BottomCenter,
         label = "alarm actions",
     ) { shown ->
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(OrkaSpacing.sm)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (shown) {
                 ActionPanel.CHOICES -> AlarmChoices(state, viewModel, onHandled)
                 ActionPanel.FINDING_TIME -> Text("Finding a time...", style = MaterialTheme.typography.headlineSmall)
@@ -500,7 +512,6 @@ private fun AlarmChoices(state: AlarmUiState, viewModel: AlarmViewModel, onHandl
             emphasis = action.emphasis,
             modifier = modifier,
             enabled = !state.isHandlingAction,
-            onWater = true,
             onClick = {
                 if (action.requiresInput) viewModel.proposeReschedule() else viewModel.handleAction(action.type, onComplete = onHandled)
             },
@@ -528,14 +539,12 @@ private fun RescheduleChoices(state: AlarmUiState, viewModel: AlarmViewModel, on
         text = "Move to ${TimeFormatter.formatInstant(proposal.newDeadline)}",
         emphasis = ActionEmphasis.PRIMARY,
         enabled = !state.isHandlingAction,
-        onWater = true,
         onClick = { viewModel.handleAction(InteractionType.RESCHEDULE, proposal.newDeadline, onHandled) },
     )
     OrkaActionButton(
         text = "Pick a time",
         emphasis = ActionEmphasis.SECONDARY,
         enabled = !state.isHandlingAction,
-        onWater = true,
         onClick = {
             launchOrkaDateTimePicker(context, proposal.newDeadline.atZone(ZoneId.systemDefault())) { picked ->
                 if (picked.isAfter(Instant.now())) viewModel.handleAction(InteractionType.RESCHEDULE, picked, onHandled)
@@ -546,7 +555,6 @@ private fun RescheduleChoices(state: AlarmUiState, viewModel: AlarmViewModel, on
         text = "Back",
         emphasis = ActionEmphasis.TERTIARY,
         enabled = !state.isHandlingAction,
-        onWater = true,
         onClick = viewModel::cancelReschedule,
     )
 }

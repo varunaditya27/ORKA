@@ -15,6 +15,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
@@ -31,45 +32,39 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -90,11 +85,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
-import com.orka.core.designsystem.OrkaGlacier
-import com.orka.core.designsystem.OrkaIce
+import com.orka.core.designsystem.ElectricWave
+import com.orka.core.designsystem.OrkaAbyss
+import com.orka.core.designsystem.OrkaCyan
+import com.orka.core.designsystem.OrkaFoam
 import com.orka.core.designsystem.OrkaMist
+import com.orka.core.designsystem.OrkaSpacing
 import com.orka.core.designsystem.OrkaTheme
-import com.orka.core.designsystem.OrkaTrench
+import com.orka.core.designsystem.TailShape
 import com.orka.core.model.AlarmRegistrar
 import com.orka.core.model.ArchiveRoute
 import com.orka.core.model.CaptureRoute
@@ -151,7 +149,7 @@ class MainActivity : ComponentActivity() {
         // real (true) value streams in a moment later, the graph gets rebuilt with a different
         // start destination, which resets NavController's back stack to it. Net effect for a
         // returning user on every cold start: a visible flash of the onboarding screen before it
-        // snaps to Capture. Holding the splash screen open until the real value is in avoids ever
+        // snaps to Tasks. Holding the splash screen open until the real value is in avoids ever
         // building the wrong graph in the first place.
         splashScreen.setKeepOnScreenCondition { !rootViewModel.uiState.value.isSettingsLoaded }
         enableEdgeToEdge(DARK_BARS, DARK_BARS)
@@ -213,18 +211,12 @@ class AlarmActivity : ComponentActivity() {
     }
 }
 
-private data class TopLevelDestination(
-    val route: Any,
-    val label: String,
-    val icon: ImageVector,
-    val selectedIcon: ImageVector,
-)
+private data class TopLevelDestination(val route: Any, val label: String)
 
 private val TOP_LEVEL = listOf(
-    TopLevelDestination(CaptureRoute, "Capture", Icons.Outlined.Edit, Icons.Filled.Edit),
-    TopLevelDestination(TasksRoute, "Tasks", Icons.Outlined.Schedule, Icons.Filled.Schedule),
-    TopLevelDestination(ArchiveRoute, "Archive", Icons.Outlined.Inventory2, Icons.Filled.Inventory2),
-    TopLevelDestination(SettingsRoute, "Settings", Icons.Outlined.Settings, Icons.Filled.Settings),
+    TopLevelDestination(TasksRoute, "Tasks"),
+    TopLevelDestination(ArchiveRoute, "Archive"),
+    TopLevelDestination(SettingsRoute, "Settings"),
 )
 
 data class RootUiState(
@@ -288,7 +280,7 @@ fun OrkaApp(
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val onboardingCompleted = uiState.settings.onboardingCompleted
-    val startRoute = if (onboardingCompleted) CaptureRoute else OnboardingRoute
+    val startRoute = if (onboardingCompleted) TasksRoute else OnboardingRoute
 
     val reminderId = pendingReminderId?.value
     LaunchedEffect(reminderId, onboardingCompleted) {
@@ -304,21 +296,11 @@ fun OrkaApp(
     }
 
     OrkaTheme {
-        Scaffold(
-            // Screens draw behind the status bar themselves; blue should reach the edge of the glass.
-            contentWindowInsets = WindowInsets(0),
-            bottomBar = {
-                val backStackEntry by navController.currentBackStackEntryAsState()
-                val destination = backStackEntry?.destination
-                if (destination != null && !destination.isOnboarding()) {
-                    OrkaBottomBar(navController = navController, destination = destination)
-                }
-            },
-        ) { padding ->
+        Box(Modifier.fillMaxSize().background(OrkaAbyss)) {
             NavHost(
                 navController = navController,
                 startDestination = startRoute,
-                modifier = Modifier.padding(padding).consumeWindowInsets(padding),
+                modifier = Modifier.fillMaxSize(),
                 enterTransition = { enter(movesDeeper(initialState, targetState)) },
                 exitTransition = { exit(movesDeeper(initialState, targetState)) },
                 popEnterTransition = { enter(movesDeeper(initialState, targetState)) },
@@ -360,7 +342,7 @@ fun OrkaApp(
                             safeStartActivity(navController.context, intent) { appDetailsIntent(navController.context) }
                         },
                         onFinish = {
-                            navController.navigate(CaptureRoute) {
+                            navController.navigate(TasksRoute) {
                                 popUpTo(OnboardingRoute) { inclusive = true }
                             }
                         },
@@ -368,7 +350,11 @@ fun OrkaApp(
                 }
                 composable<CaptureRoute> {
                     CaptureScreen(
-                        onTaskCreated = { taskId -> navController.navigate(TaskDetailRoute(taskId)) },
+                        onClose = { navController.popBackStack() },
+                        // The form is finished with: back from the new task goes to the list.
+                        onTaskCreated = { taskId ->
+                            navController.navigate(TaskDetailRoute(taskId)) { popUpTo(CaptureRoute) { inclusive = true } }
+                        },
                     )
                 }
                 composable<TasksRoute> {
@@ -387,6 +373,17 @@ fun OrkaApp(
                 composable<DiagnosticsRoute> {
                     DiagnosticsScreen(onBack = { navController.popBackStack() }, onFix = viewModel::openSetup)
                 }
+            }
+            val backStackEntry by navController.currentBackStackEntryAsState()
+            val destination = backStackEntry?.destination
+            // Writing a task takes the whole screen; everything else keeps the bar.
+            AnimatedVisibility(
+                visible = destination != null && !destination.isOnboarding() && !destination.hasRoute(CaptureRoute::class),
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = fadeIn(tween(200)) + slideInVertically(tween(320, easing = EaseOutCubic)) { it / 2 },
+                exit = fadeOut(tween(120)) + slideOutVertically(tween(200)) { it / 2 },
+            ) {
+                OrkaBar(navController, destination)
             }
         }
     }
@@ -420,72 +417,70 @@ private fun exit(move: Move): ExitTransition = fadeOut(tween(110)) + when (move)
     Move.UP -> slideOutVertically(tween(240)) { it / 9 }
 }
 
+/** Floats over the deep end of every screen, which stays visible behind it. */
 @Composable
-private fun OrkaBottomBar(
-    navController: NavHostController,
-    destination: NavDestination?,
-) {
+private fun OrkaBar(navController: NavHostController, destination: NavDestination?) {
     val current = TOP_LEVEL.indexOfFirst { destination?.hasRoute(it.route::class) == true }
-    // On a pushed screen no tab matches; the marker waits under the one it was opened from.
-    var lastTab by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(current) { if (current >= 0) lastTab = current }
-    val position by animateFloatAsState(
-        (if (current >= 0) current else lastTab).toFloat(),
-        spring(dampingRatio = 0.68f, stiffness = 380f),
-        label = "tab marker",
-    )
     val haptics = LocalHapticFeedback.current
 
     Row(
         Modifier
             .fillMaxWidth()
-            .background(OrkaTrench)
-            .drawBehind {
-                // A pale swell (blue would vanish against Capture's water) lifts the bar's edge above the current tab.
-                val slot = size.width / TOP_LEVEL.size
-                val center = slot * (position + 0.5f)
-                val half = slot * 0.62f
-                val rise = 9.dp.toPx()
-                drawPath(
-                    Path().apply {
-                        moveTo(center - half, 0f)
-                        cubicTo(center - half * 0.45f, 0f, center - half * 0.42f, -rise, center + half * 0.08f, -rise)
-                        cubicTo(center + half * 0.5f, -rise, center + half * 0.42f, 0f, center + half, 0f)
-                        close()
-                    },
-                    OrkaGlacier,
+            .background(Brush.verticalGradient(0f to Color.Transparent, 0.38f to OrkaAbyss.copy(alpha = 0.95f), 1f to OrkaAbyss))
+            .navigationBarsPadding()
+            .padding(start = 12.dp, end = OrkaSpacing.edge, top = 36.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.weight(1f).selectableGroup()) {
+            TOP_LEVEL.forEachIndexed { index, item ->
+                val selected = index == current
+                val tint by animateColorAsState(if (selected) OrkaFoam else OrkaMist, label = "tab tint")
+                val mark by animateFloatAsState(if (selected) 1f else 0f, spring(stiffness = 420f), label = "tab mark")
+                Text(
+                    item.label,
+                    Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .selectable(selected = selected, role = Role.Tab) {
+                            if (selected) return@selectable
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            // A pushed screen is popped first: otherwise it is saved as part of its tab
+                            // and restored right away, and tapping that tab appears to do nothing.
+                            if (current < 0) navController.popBackStack()
+                            // One entry per tab with its state kept, so the back stack doesn't grow
+                            // with every tap and back doesn't replay the history of tab visits.
+                            navController.navigate(item.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                        .drawBehind {
+                            // A line of light under the open tab.
+                            val width = 22.dp.toPx() * mark
+                            drawLine(OrkaCyan, Offset(center.x - width / 2, size.height - 6.dp.toPx()), Offset(center.x + width / 2, size.height - 6.dp.toPx()), 4.dp.toPx() * mark, StrokeCap.Round)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tint,
                 )
             }
-            .navigationBarsPadding()
-            .selectableGroup(),
-    ) {
-        TOP_LEVEL.forEachIndexed { index, item ->
-            val selected = index == current
-            val tint by animateColorAsState(if (selected) OrkaIce else OrkaMist, label = "tab tint")
-            Column(
-                Modifier
-                    .weight(1f)
-                    .selectable(selected = selected, role = Role.Tab) {
-                        if (selected) return@selectable
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        // A pushed screen is popped first: otherwise it is saved as part of its tab
-                        // and restored right away, and tapping that tab appears to do nothing.
-                        if (current < 0) navController.popBackStack()
-                        // One entry per tab with its state kept, so the back stack doesn't grow
-                        // with every tap and back doesn't replay the history of tab visits.
-                        navController.navigate(item.route) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
-                    .padding(top = 12.dp, bottom = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(if (selected) item.selectedIcon else item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
-                Text(item.label, style = MaterialTheme.typography.labelSmall, color = tint)
-            }
+        }
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val scale by animateFloatAsState(if (pressed) 0.94f else 1f, spring(stiffness = 900f), label = "press")
+        Box(
+            Modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .size(68.dp)
+                .clip(TailShape)
+                .background(ElectricWave)
+                .clickable(interaction, ripple(), role = Role.Button) {
+                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    navController.navigate(CaptureRoute) { launchSingleTop = true }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = "New task", tint = Color.White, modifier = Modifier.size(36.dp))
         }
     }
 }

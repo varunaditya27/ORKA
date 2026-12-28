@@ -2,12 +2,15 @@ package com.orka.core.designsystem
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,21 +44,28 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.orka.core.common.TimeFormatter
-import com.orka.core.common.UrgencyCalculator
 import com.orka.core.common.displayName
 import com.orka.core.model.Task
 import com.orka.core.model.TaskCategory
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 /** The current time, refreshed often enough that "9h 19m" is never more than half a minute old. */
@@ -100,52 +111,88 @@ private fun IconLabel(icon: ImageVector, text: String, color: Color, modifier: M
     }
 }
 
-/** An open task: how long is left, then what it is. */
+/** "today", "tomorrow", "Friday", then "9 Jan". */
+fun dayWord(at: Instant, now: Instant): String {
+    val zone = ZoneId.systemDefault()
+    val day = at.atZone(zone).toLocalDate()
+    return when (val days = ChronoUnit.DAYS.between(now.atZone(zone).toLocalDate(), day)) {
+        0L -> "today"
+        1L -> "tomorrow"
+        in 2L..6L -> day.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
+        else -> if (days < 0) "late" else day.format(DAY_AND_MONTH)
+    }
+}
+
+private val DAY_AND_MONTH = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+
+/** An open task: how long is left, what it is, and behind both the light that shows how close it is. */
 @Composable
-fun OrkaTaskRow(
+fun TaskRow(
     task: Task,
     now: Instant,
     modifier: Modifier = Modifier,
-    onWater: Boolean = false,
+    isFirst: Boolean = false,
     onClick: () -> Unit,
 ) {
     val left = Duration.between(now, task.deadline)
-    val overdue = left.isNegative
-    val time = shortDuration(left)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = OrkaSpacing.edge, vertical = 14.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
+    val near = left < Duration.ofHours(36)
+    val spoken = TimeFormatter.humanizeDuration(left.abs()) + if (left.isNegative) " late" else " left"
+    OnLight {
         Column(
-            Modifier
-                .width(84.dp)
-                .clearAndSetSemantics {
-                    contentDescription = TimeFormatter.humanizeDuration(left.abs()) + if (overdue) " late" else " left"
-                },
+            modifier
+                .fillMaxWidth()
+                .padding(bottom = 3.dp)
+                .litField(TimeLight.fill(left), TimeLight.at(left))
+                .clickable(role = Role.Button, onClick = onClick)
+                .then(if (isFirst) Modifier.statusBarsPadding() else Modifier)
+                .padding(horizontal = OrkaSpacing.edge)
+                .padding(top = if (near) 18.dp else 16.dp, bottom = if (near) 22.dp else 18.dp),
         ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    shortDuration(left),
+                    Modifier.alignByBaseline().clearAndSetSemantics { contentDescription = spoken },
+                    style = silver(
+                        when {
+                            left < Duration.ofHours(12) -> MaterialTheme.typography.displayLarge
+                            near -> MaterialTheme.typography.displayMedium.copy(fontSize = 64.sp, lineHeight = 62.sp)
+                            left < Duration.ofDays(7) -> MaterialTheme.typography.displaySmall.copy(fontSize = 44.sp)
+                            else -> MaterialTheme.typography.headlineLarge
+                        },
+                    ),
+                )
+                Text(
+                    if (left.isNegative) "late" else dayWord(task.deadline, now),
+                    Modifier.alignByBaseline(),
+                    style = if (near) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
+                    color = if (near) OrkaFoam else OrkaMist,
+                )
+            }
             Text(
-                time,
-                // The warm colour is too weak as text on blue, so there it becomes the ground instead.
-                if (overdue && onWater) {
-                    Modifier
-                        .padding(bottom = 3.dp)
-                        .background(OrkaFlare, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 9.dp, vertical = 1.dp)
-                } else {
-                    Modifier
-                },
-                style = MaterialTheme.typography.headlineLarge,
-                color = if (overdue && onWater) OrkaAbyss else urgencyColor(UrgencyCalculator.tier(task.deadline, now), overdue),
+                task.title,
+                style = if (near) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            if (overdue) Text("late", style = MaterialTheme.typography.labelMedium, color = if (onWater) OrkaIce else OrkaFlare)
         }
-        Column(Modifier.weight(1f).padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(task.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            CategoryLabel(task.category, color = if (onWater) OrkaIce else OrkaMist)
-        }
+    }
+}
+
+/** Large type in metal, shaded like the wordmark. */
+fun silver(style: TextStyle): TextStyle = style.copy(brush = SilverText)
+
+/** The top of a screen about one task, lit as the task is in the list. */
+@Composable
+fun LitHeader(fill: Float, glow: Glow, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val shown = animateFloatAsState(fill, tween(700), label = "fill")
+    val edge by animateColorAsState(glow.edge, tween(700), label = "edge")
+    val body by animateColorAsState(glow.body, tween(700), label = "body")
+    val far by animateColorAsState(glow.far, tween(700), label = "far")
+    OnLight {
+        Column(
+            modifier.fillMaxWidth().litField({ shown.value }, Glow(edge, body, far)).statusBarsPadding().padding(bottom = 36.dp),
+            content = content,
+        )
     }
 }
 
@@ -158,11 +205,12 @@ fun ReminderPoint(
     isLast: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    color: Color = OrkaCyan,
     onToggle: (() -> Unit)? = null,
 ) {
-    val dot by animateDpAsState(if (enabled) 12.dp else 6.dp, spring(dampingRatio = 0.45f, stiffness = 500f), label = "dot")
-    val dotColor by animateColorAsState(if (enabled) OrkaGlacier else OrkaRidge, label = "dot colour")
-    val textColor by animateColorAsState(if (enabled) OrkaIce else OrkaMist, label = "text colour")
+    val dot by animateDpAsState(if (enabled) 16.dp else 7.dp, spring(stiffness = 500f), label = "dot")
+    val dotColor by animateColorAsState(if (enabled) color else OrkaMist.copy(alpha = 0.5f), label = "dot colour")
+    val textColor by animateColorAsState(if (enabled) OrkaFoam else OrkaMist, label = "text colour")
     Row(
         modifier
             .fillMaxWidth()
@@ -170,9 +218,9 @@ fun ReminderPoint(
             .then(if (onToggle != null) Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onToggle) else Modifier),
     ) {
         Column(Modifier.width(28.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.width(2.dp).height(14.dp).background(if (isFirst) Color.Transparent else OrkaRidge))
-            Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(dot).background(dotColor, CircleShape)) }
-            Box(Modifier.width(2.dp).weight(1f).background(if (isLast) Color.Transparent else OrkaRidge))
+            Box(Modifier.width(2.dp).height(12.dp).background(if (isFirst) Color.Transparent else OrkaFoam.copy(alpha = 0.18f)))
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(dot).background(Brush.verticalGradient(listOf(lerp(dotColor, Color.White, 0.45f), dotColor)), CircleShape)) }
+            Box(Modifier.width(2.dp).weight(1f).background(if (isLast) Color.Transparent else OrkaFoam.copy(alpha = 0.18f)))
         }
         Column(Modifier.weight(1f).padding(start = 10.dp, top = 9.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -206,7 +254,7 @@ fun TaskFacts(category: TaskCategory, effortMinutes: Int, modifier: Modifier = M
 
 /** A name and its value; the value carries the weight. */
 @Composable
-fun FactRow(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = OrkaIce) {
+fun FactRow(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = OrkaFoam) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = OrkaMist)
         Text(value, style = MaterialTheme.typography.titleSmall, color = valueColor)
