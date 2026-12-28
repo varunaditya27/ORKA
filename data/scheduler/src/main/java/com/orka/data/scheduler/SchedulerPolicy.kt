@@ -3,9 +3,9 @@ package com.orka.data.scheduler
 import com.orka.core.common.UrgencyCalculator
 import com.orka.core.model.AlarmRegistrar
 import com.orka.core.model.BehaviorProfile
+import com.orka.core.model.InteractionEvent
 import com.orka.core.model.PreEventProfile
 import com.orka.core.model.PrimitiveType
-import com.orka.core.model.InteractionEvent
 import com.orka.core.model.ReminderEvent
 import com.orka.core.model.ReminderStatus
 import com.orka.core.model.RlTrainer
@@ -65,8 +65,8 @@ class PreEventSchedulerPolicy @Inject constructor() {
 
         return rawReminders
             .filter { it.scheduledTime.isBefore(anchor) || it.scheduledTime == anchor }
-            .distinctBy { it.scheduledTime }
             .sortedBy { it.scheduledTime }
+            .apart { it.scheduledTime }
             .mapIndexed { index, reminder ->
                 reminder.copy(
                     sequenceNumber = index + 1,
@@ -87,7 +87,6 @@ class PreEventSchedulerPolicy @Inject constructor() {
 
         // Not right away: whoever just typed it hasn't forgotten it yet. Unless there is no later.
         return listOf(halfway, tenBefore)
-            .distinct()
             .filter { it.isAfter(now.plusSeconds(50)) && it.isBefore(anchor) }
             .ifEmpty { listOf(now.plusSeconds(10)) }
             .map { scheduled ->
@@ -205,8 +204,8 @@ class RuleBasedSchedulerPolicy @Inject constructor() : SchedulerPolicy {
             .filter { it.isAfter(now.plus(MIN_LEAD)) }
             .map { avoidQuietHours(it, task.deadline, now) }
             .ifEmpty { imminentTimes(task.deadline, now, remaining) }
-            .distinct()
             .sorted()
+            .apart { it }
 
         return times.mapIndexed { index, time ->
             ReminderEvent(
@@ -265,8 +264,8 @@ class AdaptiveSchedulerPolicy @Inject constructor() : SchedulerPolicy {
         // Shifting can move every rung into the past when the deadline is close; the unshifted
         // schedule is then the better answer than none.
         return adapted.ifEmpty { ruleBased.map { it.scheduledTime } }
-            .distinct()
             .sorted()
+            .apart { it }
             .mapIndexed { index, time ->
                 ReminderEvent(
                     taskId = task.id,
@@ -336,8 +335,8 @@ class SchedulerOrchestrator @Inject constructor(
                 settingsRepository.current().adaptiveSchedulingEnabled,
             )
 
-            val merged = (eventReminders + taskReminders)
-                .distinctBy { it.scheduledTime to it.reminderLabel }
+            // Where both ring at about the same moment, the event's says more: it names the start.
+            val merged = (eventReminders + taskReminders.filter { task -> eventReminders.none { it.scheduledTime.isCloseTo(task.scheduledTime) } })
                 .sortedBy { it.scheduledTime }
                 .mapIndexed { index, reminder ->
                     reminder.copy(
@@ -405,8 +404,8 @@ class SchedulerOrchestrator @Inject constructor(
 
         return candidates
             .filter { it.isAfter(minValidTime) && it.isBefore(task.deadline) }
-            .distinct()
             .sorted()
+            .apart { it }
             .ifEmpty { ruleBased.schedule(task, context).map { it.scheduledTime } }
     }
 
@@ -433,7 +432,7 @@ class SchedulerOrchestrator @Inject constructor(
     /** Adds a reminder at [until] while keeping every reminder already planned after it. */
     suspend fun snooze(task: Task, until: Instant) {
         val stillAhead = taskRepository.observeReminders(task.id).first()
-            .filter { it.status == ReminderStatus.SCHEDULED && it.scheduledTime.isAfter(until) }
+            .filter { it.status == ReminderStatus.SCHEDULED && it.scheduledTime.isAfter(until) && !it.scheduledTime.isCloseTo(until) }
         persistRenumbered(task, listOf(followUp(task, until)) + stillAhead)
     }
 

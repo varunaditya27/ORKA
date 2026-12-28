@@ -95,7 +95,7 @@ how to build ORKA yourself.
 
 ## Status
 
-A working app for personal installs, not a Play Store release. The debug and release builds succeed and 211
+A working app for personal installs, not a Play Store release. The debug and release builds succeed and 212
 tests pass on the computer, including runs of the real screens with a scripted model that is good, slow, confused or
 broken. This version has not yet been checked on a phone with the real model, and it works in Indian Standard Time only.
 [`docs/KNOWN-LIMITS.md`](docs/KNOWN-LIMITS.md) lists what is missing or unproven.

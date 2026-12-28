@@ -106,7 +106,7 @@ failure cases, is in [`docs/OFFLINE-AI.md`](docs/OFFLINE-AI.md).
 
 ## 7. Testing
 
-211 tests run on the computer with `./gradlew testDebugUnitTest`.
+212 tests run on the computer with `./gradlew testDebugUnitTest`.
 
 | Tests | What they prove |
 |---|---|

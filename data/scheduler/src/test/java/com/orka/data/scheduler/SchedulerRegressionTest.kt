@@ -8,6 +8,7 @@ import com.orka.core.model.ReminderEvent
 import com.orka.core.model.SchedulingContext
 import com.orka.core.testing.TestFixtures
 import java.time.Duration
+import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.runBlocking
@@ -119,5 +120,20 @@ class SchedulerRegressionTest {
             ctx(at, BehaviorProfile(productiveStartHour = 9, productiveEndHour = 21, snoozeRate = 0.1f)),
         )
         assertThat(reminders.map { it.scheduledTime.atZone(ist).hour }).contains(21)
+    }
+
+    /** One reminder moved to 10:30 PM exactly used to join another planned for 10:30 PM and 20 seconds. */
+    @Test
+    fun movingRemindersOutOfTheNightNeverMakesTwoRingTogether() = runBlocking {
+        val midnight = Instant.parse("2026-12-28T18:30:20Z")
+        repeat(24 * 12) { slot ->
+            val now = midnight.plus(Duration.ofMinutes(slot * 5L))
+            listOf(30, 90, 120, 180).forEach { effort ->
+                val task = TestFixtures.task(deadline = now.plus(Duration.ofDays(2)), estimatedEffortMinutes = effort)
+                val times = RuleBasedSchedulerPolicy()
+                    .schedule(task, SchedulingContext(TestFixtures.behaviorProfile(), emptyList(), now)).map { it.scheduledTime }
+                times.zipWithNext { a, b -> assertThat(Duration.between(a, b)).isAtLeast(Duration.ofMinutes(3)) }
+            }
+        }
     }
 }
